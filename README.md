@@ -78,6 +78,7 @@ are already on GHCR:
 | `extra_core_targets` | `''` | Extra elements built in `build_core` *in addition to* the first `core_split` plan entries. The chunk matrix is still derived from `core_split` alone, so chunk names and cache keys are unchanged. Anything listed here is built once and reaches every chunk through the shared core CAS. |
 | `soft_core_budget` | `false` | Lets `build_core` exhaust its budget without failing the job. Core is a cache-warming job whose partial CAS is pushed either way, so when you deliberately give it more work than fits in one job the timeout is a checkpoint, not a fault. Only exit code 124 is softened. |
 | `soft_chunk_budget` | `false` | Lets dependency chunks treat exit code 124 as a cache-warming checkpoint instead of failing the run. This allows the caller's `build_final` job to consume the partial CAS and lets later runs resume from the rolling cache. Real build errors still fail. |
+| `delta_chunk_archives` | `false` | Archives each chunk without the CAS objects that it restored from core. Then a chunk archive holds only the work of that chunk, and `build_final` does not download core again for each chunk. Restore core before the chunks, as `build_final` already does. |
 
 An increase of `num_chunks` is *not* a substitute. With round-robin slices,
 more chunks copy the duplicated closure onto more runners, and do not divide

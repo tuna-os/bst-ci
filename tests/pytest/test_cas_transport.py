@@ -468,6 +468,87 @@ def test_archive_with_reserve_caps_the_archive_size(stubs, tmp_path):
     assert " | head -c " in run[-1]
 
 
+def object_name(content):
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    return f"cas/objects/{digest[:2]}/{digest[2:]}"
+
+
+def test_snapshot_lists_only_cas_objects(stubs, tmp_path):
+    cache = tmp_path / "cache"
+    make_cache(cache)
+    (cache / "cas/objects/ab").mkdir()
+    (cache / "cas/objects/ab/not-an-object.part").write_text("partial")
+
+    result = stubs.run("snapshot", cache, tmp_path / "base.list")
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "base.list").read_text().splitlines() == [OBJECT]
+
+
+def test_snapshot_of_a_missing_cache_is_empty(stubs, tmp_path):
+    assert stubs.run("snapshot", tmp_path / "absent", tmp_path / "base.list").returncode == 0
+    assert (tmp_path / "base.list").read_text() == ""
+
+
+def test_archive_with_base_list_leaves_out_base_objects(stubs, tmp_path):
+    cache = tmp_path / "cache"
+    make_cache(cache)
+    assert stubs.run("snapshot", cache, tmp_path / "base.list").returncode == 0
+    added = object_name("added")
+    (cache / added).parent.mkdir(parents=True, exist_ok=True)
+    (cache / added).write_text("added")
+    (cache / "artifacts/refs/tromso/chunk").write_text("ref")
+    out = tmp_path / "out"
+    out.mkdir()
+
+    result = stubs.run("archive", "bst2:pin", cache, out, "cas.tar.zst", "--base-list", tmp_path / "base.list")
+
+    assert result.returncode == 0, result.stderr
+    with tarfile.open(out / "cas.tar.zst") as tar:
+        members = sorted(m.name.removeprefix("./") for m in tar.getmembers() if m.isfile())
+    assert members == sorted(["artifacts/refs/tromso/chunk", "artifacts/refs/tromso/core", added])
+    assert not list(out.glob(".*.members"))
+
+
+def test_base_and_delta_restore_to_the_full_cache(stubs, registry, tmp_path):
+    cache = tmp_path / "cache"
+    make_cache(cache)
+    out = tmp_path / "out"
+    out.mkdir()
+    assert stubs.run("archive", "bst2:pin", cache, out, "core.tar.zst").returncode == 0
+    assert stubs.run("snapshot", cache, tmp_path / "base.list").returncode == 0
+    added = object_name("added")
+    (cache / added).parent.mkdir(parents=True, exist_ok=True)
+    (cache / added).write_text("added")
+    assert stubs.run("archive", "bst2:pin", cache, out, "delta.tar.zst", "--base-list", tmp_path / "base.list").returncode == 0
+
+    dest = tmp_path / "dest"
+    registry.publish(stubs, (out / "core.tar.zst").read_bytes())
+    assert stubs.run("restore", registry.ref, dest).returncode == 0
+    registry.publish(stubs, (out / "delta.tar.zst").read_bytes())
+    assert stubs.run("restore", registry.ref, dest).returncode == 0
+
+    assert files_under(dest) == sorted(KEPT + [added])
+
+
+def test_archive_with_base_list_falls_back_to_full_when_the_cache_cannot_be_listed(stubs, tmp_path):
+    cache = tmp_path / "cache"
+    make_cache(cache)
+    (tmp_path / "base.list").write_text(OBJECT + "\n")
+    locked = cache / "artifacts"
+    locked.chmod(0)
+    try:
+        if os.access(locked, os.R_OK):
+            pytest.skip("running as root: permissions are not enforced")
+        result = stubs.run("archive", "bst2:pin", cache, tmp_path, "cas.tar.zst", "--base-list", tmp_path / "base.list")
+    finally:
+        locked.chmod(0o755)
+
+    assert "writing a full archive" in result.stdout
+    run = next(c for c in stubs.calls("podman") if c[1] == "run")
+    assert "--no-recursion" not in run[-1]
+
+
 # ── push ────────────────────────────────────────────────────────────
 
 

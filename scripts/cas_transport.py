@@ -12,8 +12,9 @@ Usage:
     cas_transport.py exists <ref>
     cas_transport.py restore <ref> <cache_dir>
     cas_transport.py stop-builders <bst2_image> <workspace>
+    cas_transport.py snapshot <cache_dir> <list_file>
     cas_transport.py archive <bst2_image> <cache_dir> <output_dir> <file>
-                             [--reserve-bytes N]
+                             [--reserve-bytes N] [--base-list FILE]
     cas_transport.py push <ref> <file> [--best-effort]
 
 Exit codes: 0 on success. `exists` exits 1 when the reference has no
@@ -24,6 +25,7 @@ Other failures exit non-zero.
 
 import argparse
 import contextlib
+import fnmatch
 import hashlib
 import http.client
 import json
@@ -31,6 +33,7 @@ import os
 import shutil
 import subprocess
 import sys
+import re
 import time
 import urllib.error
 import urllib.request
@@ -57,6 +60,21 @@ def ref(repository, image_name, arch_suffix, stage, tag):
 
 def tar_excludes():
     return [f"--exclude={pattern}" for pattern in EXCLUDES]
+
+
+def excluded(name):
+    """True for a path that the archive filter (EXCLUDES) leaves out."""
+    for pattern in EXCLUDES:
+        if pattern.startswith("./"):
+            if name == pattern[2:] or name.startswith(pattern[2:] + "/"):
+                return True
+        elif fnmatch.fnmatch(os.path.basename(name), pattern):
+            return True
+    return False
+
+
+# A CAS object is `cas/objects/<2 hex>/<62 hex>`, named by its SHA-256.
+OBJECT_NAME = re.compile(r"cas/objects/[0-9a-f]{2}/[0-9a-f]{62}")
 
 
 def warn(message):
@@ -275,14 +293,97 @@ def free_bytes(path):
     return shutil.disk_usage(path).free
 
 
-def archive(bst2_image, cache_dir, output_dir, filename, reserve_bytes=None):
+def objects(cache_dir):
+    """Yield the relative path of every CAS object in `cache_dir`."""
+    root = os.path.join(cache_dir, "cas", "objects")
+    if not os.path.isdir(root):
+        return
+    for prefix in os.scandir(root):
+        if not prefix.is_dir(follow_symlinks=False):
+            continue
+        for entry in os.scandir(prefix.path):
+            name = f"cas/objects/{prefix.name}/{entry.name}"
+            if entry.is_file(follow_symlinks=False) and OBJECT_NAME.fullmatch(name):
+                yield name
+
+
+def snapshot(cache_dir, list_file):
+    """Write the CAS objects of `cache_dir` to `list_file`, one per line.
+
+    Taken right after the core CAS is restored, it is the base that
+    `archive --base-list` leaves out: a chunk archive then holds only what
+    the chunk added, not a second copy of core.
+    """
+    count = 0
+    with open(list_file, "w") as out:
+        for name in objects(cache_dir):
+            out.write(name + "\n")
+            count += 1
+    print(f"snapshot: {count} CAS objects in {cache_dir}", flush=True)
+    return count
+
+
+def delta_members(cache_dir, base):
+    """Yield archive member names for `cache_dir` minus the objects in `base`.
+
+    Everything outside cas/objects (artifact refs, casd state, directories)
+    is always kept; it is small, and a ref must travel with the chunk that
+    built it. Only CAS objects that are already in `base` are left out.
+    """
+    def fail(error):
+        raise error
+
+    # os.walk skips an unreadable directory silently; that would drop refs.
+    for top, dirs, files in os.walk(cache_dir, onerror=fail):
+        rel_top = os.path.relpath(top, cache_dir)
+        rel_top = "" if rel_top == "." else rel_top
+        kept = []
+        for name in sorted(dirs):
+            rel = os.path.join(rel_top, name)
+            if excluded(rel):
+                continue
+            if os.path.islink(os.path.join(top, name)):
+                yield "./" + rel
+                continue
+            kept.append(name)
+            yield "./" + rel
+        dirs[:] = kept
+        for name in sorted(files):
+            rel = os.path.join(rel_top, name)
+            if excluded(rel) or rel in base:
+                continue
+            yield "./" + rel
+
+
+def archive(bst2_image, cache_dir, output_dir, filename, reserve_bytes=None, base_list=None):
     """Write `cache_dir` as `output_dir/filename` inside the bst2 container.
 
     The archive runs in the container because the CAS is written by its
     root user. With `reserve_bytes`, the archive keeps that much disk free,
     and a skip or failure is a warning (return False) instead of an error.
+    With `base_list` (a `snapshot` file), CAS objects named there are left
+    out. The result is still a plain CAS tarball that `restore` reads; it
+    only needs the base restored first to be complete.
     """
     excludes = " ".join(f"--exclude '{pattern}'" for pattern in EXCLUDES)
+    members = None
+    if base_list is not None:
+        with open(base_list) as listed:
+            base = {line.rstrip("\n") for line in listed if line.strip()}
+        members = Path(output_dir, f".{filename}.members")
+        count = 0
+        try:
+            with open(members, "wb") as out:
+                for name in delta_members(cache_dir, base):
+                    out.write(name.encode() + b"\0")
+                    count += 1
+        except OSError as error:
+            members.unlink(missing_ok=True)
+            members = None
+            warn(f"cannot list {cache_dir} for a delta archive ({error}); writing a full archive")
+        else:
+            print(f"archive: {count} entries, leaving out up to {len(base)} base CAS objects", flush=True)
+            excludes = f"--no-recursion --null -T /output/{members.name}"
     limit = ""
     if reserve_bytes is not None:
         avail = free_bytes(output_dir)
@@ -315,6 +416,8 @@ def archive(bst2_image, cache_dir, output_dir, filename, reserve_bytes=None):
         ],
         check=False,
     )
+    if members is not None:
+        members.unlink(missing_ok=True)
     if result.returncode == 0:
         return True
     Path(output_dir, filename).unlink(missing_ok=True)
@@ -371,12 +474,17 @@ def main(argv=None):
     p.add_argument("bst2_image")
     p.add_argument("workspace")
 
+    p = sub.add_parser("snapshot")
+    p.add_argument("cache_dir")
+    p.add_argument("list_file")
+
     p = sub.add_parser("archive")
     p.add_argument("bst2_image")
     p.add_argument("cache_dir")
     p.add_argument("output_dir")
     p.add_argument("file")
     p.add_argument("--reserve-bytes", type=int)
+    p.add_argument("--base-list")
 
     p = sub.add_parser("push")
     p.add_argument("ref")
@@ -391,10 +499,14 @@ def main(argv=None):
     elif args.command == "restore":
         delay = os.environ.get("CAS_FETCH_RETRY_DELAY")
         restore(args.ref, args.cache_dir, (lambda _s: time.sleep(float(delay))) if delay else time.sleep)
+    elif args.command == "snapshot":
+        snapshot(args.cache_dir, args.list_file)
     elif args.command == "stop-builders":
         stop_builders(args.bst2_image, args.workspace)
     elif args.command == "archive":
-        ok = archive(args.bst2_image, args.cache_dir, args.output_dir, args.file, args.reserve_bytes)
+        ok = archive(
+            args.bst2_image, args.cache_dir, args.output_dir, args.file, args.reserve_bytes, args.base_list
+        )
         return 0 if ok else 1
     elif args.command == "push":
         delay = int(os.environ.get("CAS_PUSH_RETRY_DELAY", "10"))
