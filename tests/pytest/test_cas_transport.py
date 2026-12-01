@@ -501,7 +501,9 @@ def test_archive_with_base_list_leaves_out_base_objects(stubs, tmp_path):
     out = tmp_path / "out"
     out.mkdir()
 
-    result = stubs.run("archive", "bst2:pin", cache, out, "cas.tar.zst", "--base-list", tmp_path / "base.list")
+    result = stubs.run(
+        "archive", "bst2:pin", cache, out, "cas.tar.zst", "--base-list", tmp_path / "base.list"
+    )
 
     assert result.returncode == 0, result.stderr
     with tarfile.open(out / "cas.tar.zst") as tar:
@@ -520,7 +522,12 @@ def test_base_and_delta_restore_to_the_full_cache(stubs, registry, tmp_path):
     added = object_name("added")
     (cache / added).parent.mkdir(parents=True, exist_ok=True)
     (cache / added).write_text("added")
-    assert stubs.run("archive", "bst2:pin", cache, out, "delta.tar.zst", "--base-list", tmp_path / "base.list").returncode == 0
+    assert (
+        stubs.run(
+            "archive", "bst2:pin", cache, out, "delta.tar.zst", "--base-list", tmp_path / "base.list"
+        ).returncode
+        == 0
+    )
 
     dest = tmp_path / "dest"
     registry.publish(stubs, (out / "core.tar.zst").read_bytes())
@@ -540,7 +547,9 @@ def test_archive_with_base_list_falls_back_to_full_when_the_cache_cannot_be_list
     try:
         if os.access(locked, os.R_OK):
             pytest.skip("running as root: permissions are not enforced")
-        result = stubs.run("archive", "bst2:pin", cache, tmp_path, "cas.tar.zst", "--base-list", tmp_path / "base.list")
+        result = stubs.run(
+            "archive", "bst2:pin", cache, tmp_path, "cas.tar.zst", "--base-list", tmp_path / "base.list"
+        )
     finally:
         locked.chmod(0o755)
 

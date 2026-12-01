@@ -30,10 +30,10 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
-import re
 import time
 import urllib.error
 import urllib.request
@@ -330,6 +330,7 @@ def delta_members(cache_dir, base):
     is always kept; it is small, and a ref must travel with the chunk that
     built it. Only CAS objects that are already in `base` are left out.
     """
+
     def fail(error):
         raise error
 
