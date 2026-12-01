@@ -22,28 +22,16 @@ Exit code: 0 when the whole stream was read, also when objects were dropped.
 """
 
 import argparse
-import fnmatch
 import hashlib
 import os
 import re
 import sys
 import tarfile
 
-from cas_transport import EXCLUDES
+from cas_transport import excluded
 
 OBJECT = re.compile(r"cas/objects/([0-9a-f]{2})/([0-9a-f]{62})")
 BLOCK = 1024 * 1024
-
-
-def excluded(name):
-    """True for a path that the archive filter (EXCLUDES) leaves out."""
-    for pattern in EXCLUDES:
-        if pattern.startswith("./"):
-            if name == pattern[2:] or name.startswith(pattern[2:] + "/"):
-                return True
-        elif fnmatch.fnmatch(os.path.basename(name), pattern):
-            return True
-    return False
 
 
 def write_object(source, target, member, digest):
