@@ -63,8 +63,11 @@ push retry policy. `tests/pytest/test_cas_transport.py` covers it offline
 with stub `oras`, `podman` and `zstd`, and with a loopback HTTP registry for
 the blob download. The three restore steps of `multirunner-build.yml` call
 `cas_transport.py restore`; the core and chunk jobs check the script out at
-`job.workflow_sha` into `.bst-ci/`. The archive and push steps are still
-inline copies (#59), so a change to those goes in both places.
+`job.workflow_sha` into `.bst-ci/`. The chunk job archives with
+`cas_transport.py archive` (and `snapshot` when `delta_chunk_archives` is
+set). The core archive step and both push steps are still inline (#59). Put
+a change to the archive excludes or to the push in the script and in those
+inline steps.
 
 The restore does not use `oras blob fetch`. GHCR cuts a multi-gigabyte blob
 download mid-stream ("stream error: stream ID 1; PROTOCOL_ERROR"), `oras`
