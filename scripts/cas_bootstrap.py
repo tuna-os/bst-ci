@@ -38,6 +38,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -159,16 +160,24 @@ def download(reference, digest, size, target, auth_file=None, opener=None, pause
 
 
 def extract(archive, cache_dir):
-    """Extract a verified archive into `cache_dir` with the transport filter."""
+    """Extract a verified archive into `cache_dir` with the transport filter.
+
+    The archive digest proves the download, not the objects CI packed into it.
+    cas_transport.untar drops a CAS object whose content is not its name, as
+    the workflow restore does.
+    """
     unzstd = subprocess.Popen(["zstd", "-d", "-c", "-T0", str(archive)], stdout=subprocess.PIPE)
-    untar = subprocess.Popen(
-        ["tar", "-xf", "-", "-C", str(cache_dir), "--no-same-owner", *cas_transport.tar_excludes()],
-        stdin=unzstd.stdout,
-    )
-    unzstd.stdout.close()
-    codes = [untar.wait(), unzstd.wait()]
-    if any(codes):
-        raise SystemExit(f"extraction of {archive} failed (tar, zstd exit codes: {codes})")
+    try:
+        written, dropped = cas_transport.untar(unzstd.stdout, str(cache_dir))
+    except tarfile.TarError as error:
+        unzstd.kill()
+        raise SystemExit(f"extraction of {archive} failed: {error}") from error
+    finally:
+        unzstd.stdout.close()
+        code = unzstd.wait()
+    if code:
+        raise SystemExit(f"extraction of {archive} failed (zstd exit code: {code})")
+    log(f"{written} objects written, {dropped} damaged objects dropped")
 
 
 def read_stamp(state, stage):

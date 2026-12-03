@@ -34,6 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.error
 import urllib.request
@@ -74,7 +75,9 @@ def excluded(name):
 
 
 # A CAS object is `cas/objects/<2 hex>/<62 hex>`, named by its SHA-256.
-OBJECT_NAME = re.compile(r"cas/objects/[0-9a-f]{2}/[0-9a-f]{62}")
+OBJECT_NAME = re.compile(r"cas/objects/([0-9a-f]{2})/([0-9a-f]{62})")
+# Read size of the verified extraction (untar).
+UNTAR_BLOCK = 1024 * 1024
 
 
 def warn(message):
@@ -250,6 +253,87 @@ def restore(reference, cache_dir, pause=time.sleep):
         raise SystemExit(f"restore of {reference} failed: stream is {found}, the manifest says {digest}")
     if any(codes):
         raise SystemExit(f"restore of {reference} failed (untar, zstd exit codes: {codes})")
+
+
+def write_object(source, target, member, digest):
+    """Write one object; return False when its content is not `digest`."""
+    temporary = f"{target}.part"
+    sha = hashlib.sha256()
+    try:
+        with open(temporary, "wb") as out:
+            while block := source.read(UNTAR_BLOCK):
+                sha.update(block)
+                out.write(block)
+        if sha.hexdigest() != digest:
+            return False
+        os.chmod(temporary, member.mode & 0o777)
+        # casd expires objects by modification time.
+        os.utime(temporary, (member.mtime, member.mtime))
+        os.replace(temporary, target)
+        return True
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def untar(stream, cache_dir):
+    """Extract the CAS tar `stream` into `cache_dir` and refuse damaged objects.
+
+    A CAS object's name is the SHA-256 of its content. buildbox-casd and
+    BuildStream trust that name and do not read the content again, so this
+    writes an object only after its content matches its name, drops one that
+    does not (BuildStream then pulls or builds that artifact again), keeps an
+    object already on disk when its size is the same, and writes each file
+    under a temporary name first. Both restore paths (`restore` and
+    cas_bootstrap.py) extract through here. Returns (objects written, objects
+    dropped).
+    """
+    written = dropped = 0
+    directories = set()
+    # Streaming mode keeps no list of members: 2.4 million per archive.
+    with tarfile.open(fileobj=stream, mode="r|") as archive:
+        for member in archive:
+            archive.members = []
+            name = os.path.normpath(member.name)
+            if name == "." or excluded(name):
+                continue
+            target = os.path.join(cache_dir, name)
+            match = OBJECT_NAME.fullmatch(name)
+            if not match:
+                if name.startswith("cas/objects/") and not member.isdir():
+                    # A temporary or link name is not an object.
+                    continue
+                if member.isdir():
+                    os.makedirs(target, exist_ok=True)
+                    continue
+                # Refuses a path outside the cache, before the unlink.
+                tarfile.tar_filter(member, cache_dir)
+                if os.path.lexists(target):
+                    os.unlink(target)
+                archive.extract(member, cache_dir, filter="tar")
+                continue
+            if not member.isfile():
+                continue
+            # An object on disk was verified when it was restored.
+            if os.path.exists(target) and os.path.getsize(target) == member.size:
+                continue
+            parent = os.path.dirname(target)
+            if parent not in directories:
+                os.makedirs(parent, exist_ok=True)
+                directories.add(parent)
+            if write_object(archive.extractfile(member), target, member, match[1] + match[2]):
+                written += 1
+            else:
+                dropped += 1
+                print(
+                    f"::warning::dropped CAS object {match[1]}{match[2]}:"
+                    f" its {member.size} bytes do not match its name",
+                    flush=True,
+                )
+    # A tar ends with zero blocks; read them so zstd gets no SIGPIPE.
+    while stream.read(UNTAR_BLOCK):
+        pass
+    return written, dropped
 
 
 def stop_builders(bst2_image, workspace):

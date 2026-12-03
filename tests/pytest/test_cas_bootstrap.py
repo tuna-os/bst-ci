@@ -1,8 +1,8 @@
 """Tests for scripts/cas_bootstrap.py.
 
 Offline: the registry is replaced by fake `fetch_manifest` and `opener`
-functions, and the archives are small tar files. The extraction test needs
-real `zstd` and `tar` and is skipped without them.
+functions, and the archives are small tar files. The extraction tests need
+a real `zstd` and are skipped without it.
 """
 
 import argparse
@@ -157,11 +157,21 @@ def test_download_refuses_a_server_that_ignores_range(tmp_path):
         )
 
 
-def make_archive(tmp_path):
-    """A zstd tar of a tiny cache tree, with one path the filter must drop."""
+BLOB = b"blob"
+BLOB_HEX = hashlib.sha256(BLOB).hexdigest()
+BLOB_OBJECT = f"cas/objects/{BLOB_HEX[:2]}/{BLOB_HEX[2:]}"
+
+
+def make_archive(tmp_path, objects=None):
+    """A zstd tar of a tiny cache tree, with one path the filter must drop.
+
+    `objects` maps a CAS object path to its content; the default is one
+    object whose content matches its name.
+    """
     tree = tmp_path / "tree"
-    (tree / "cas/objects/ab").mkdir(parents=True)
-    (tree / "cas/objects/ab/cdef").write_text("blob")
+    for name, content in (objects or {BLOB_OBJECT: BLOB}).items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_bytes(content)
     (tree / "artifacts/refs/tromso/x").mkdir(parents=True)
     (tree / "artifacts/refs/tromso/x/key").write_text("ref")
     (tree / "sources").mkdir()
@@ -174,9 +184,7 @@ def make_archive(tmp_path):
     return packed.read_bytes()
 
 
-needs_zstd = pytest.mark.skipif(
-    not (shutil.which("zstd") and shutil.which("tar")), reason="needs zstd and tar"
-)
+needs_zstd = pytest.mark.skipif(not shutil.which("zstd"), reason="needs zstd")
 
 
 @needs_zstd
@@ -196,7 +204,7 @@ def test_pull_stage_seeds_then_skips(tmp_path, monkeypatch):
 
     row = cas_bootstrap.pull_stage(REF, "core", cache, pull_args())
     assert row["status"].startswith("seeded")
-    assert (cache / "cas/objects/ab/cdef").read_text() == "blob"
+    assert (cache / BLOB_OBJECT).read_bytes() == BLOB
     assert (cache / "artifacts/refs/tromso/x/key").read_text() == "ref"
     assert not (cache / "sources").exists(), "the transport filter must apply"
     stamp = json.loads((cache / ".cas-bootstrap/core.json").read_text())
@@ -222,6 +230,23 @@ def test_pull_stage_reseeds_when_the_published_digest_changes(tmp_path, monkeypa
     row = cas_bootstrap.pull_stage(REF, "core", cache, pull_args(keep_archives=True))
     assert row["status"].startswith("seeded")
     assert len(list((cache / ".cas-bootstrap").glob("*.tar.zst"))) == 1
+
+
+@needs_zstd
+def test_pull_stage_drops_a_damaged_object_from_a_verified_archive(tmp_path, monkeypatch):
+    # The layer digest proves the download, not the objects CI packed: an
+    # archive can carry a truncated object on (tuna-os/bst-ci#132).
+    data = make_archive(tmp_path, {BLOB_OBJECT: BLOB[:2]})
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(cas_bootstrap, "fetch_manifest", lambda ref, auth=None: manifest_for(data))
+    monkeypatch.setattr(
+        cas_bootstrap, "download", lambda ref, digest, size, target, auth=None: Path(target).write_bytes(data)
+    )
+    row = cas_bootstrap.pull_stage(REF, "core", cache, pull_args())
+    assert row["status"].startswith("seeded")
+    assert not (cache / BLOB_OBJECT).exists(), "a damaged object must not be seeded"
+    assert (cache / "artifacts/refs/tromso/x/key").read_text() == "ref"
 
 
 def test_pull_stage_refuses_when_the_disk_is_too_small(tmp_path, monkeypatch):
