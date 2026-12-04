@@ -64,13 +64,41 @@ on:
         description: >-
           Wall-clock budget for the `bst build` inside each dependency chunk, in
           minutes. The job also spends time restoring caches before the build
-          and archiving+pushing the chunk CAS after it, all inside the
-          360-minute job timeout. A large chunk CAS can take an hour to push, so
-          a repo whose chunks get cancelled at 6h during "Push Chunk CAS"
-          should lower this.
+          and archiving+pushing the chunk CAS after it, all inside
+          chunk_timeout_minutes. A large chunk CAS can take an hour to push, so
+          a repo whose chunks get cancelled during "Push Chunk CAS" should
+          lower this.
         required: false
         type: string
         default: '270'
+      chunk_timeout_minutes:
+        description: >-
+          Job-level `timeout-minutes` for each dependency chunk. It is a hard
+          kill: a chunk that reaches it is cancelled without the salvage push,
+          so its work since the last run is lost. Keep it at least
+          chunk_budget_minutes + 60 (the planning job fails otherwise): restore
+          plus archive plus push took up to 56 minutes over the build budget
+          in tromso and brussels (2026-10/11). Lower it together with
+          chunk_budget_minutes, not instead of it. 360 is the GitHub-hosted
+          maximum.
+        required: false
+        type: number
+        default: 360
+      fail_fast:
+        description: >-
+          Cancel the other dependency chunks as soon as one chunk fails
+          (`strategy.fail-fast`). A failed chunk already makes the caller skip
+          build_final, so the other chunks only warm the cache for the next
+          run. Cancelled chunks still run the salvage push (`if: always()`), so
+          their progress to the cancel goes to the `:latest` tag; only the
+          exact-key tag needs a chunk that ran to the end. Budget timeouts
+          under soft_chunk_budget do not count as failures. Leave it off while
+          failures are transient (registry errors) and the other chunks still
+          need whole runs to converge; turn it on when a real build error
+          repeats run after run.
+        required: false
+        type: boolean
+        default: false
       soft_core_budget:
         description: >-
           Treat build_core exhausting its budget (exit code 124) as a warning
@@ -206,6 +234,22 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+
+      # A chunk_timeout_minutes too close to chunk_budget_minutes kills
+      # chunks in "Push Chunk CAS" and loses their salvage. Fail here, in
+      # seconds, and not after hours of chunk builds.
+      - name: Validate chunk timeout
+        env:
+          CHUNK_TIMEOUT_MINUTES: ${{ inputs.chunk_timeout_minutes }}
+        run: |
+          if ! [[ "$CHUNK_BUDGET_MINUTES" =~ ^[0-9]+$ ]] || ! [[ "$CHUNK_TIMEOUT_MINUTES" =~ ^[0-9]+$ ]]; then
+            echo "::error title=Invalid chunk timeout::chunk_budget_minutes ($CHUNK_BUDGET_MINUTES) and chunk_timeout_minutes ($CHUNK_TIMEOUT_MINUTES) must be whole numbers"
+            exit 1
+          fi
+          if (( CHUNK_TIMEOUT_MINUTES < CHUNK_BUDGET_MINUTES + 60 )); then
+            echo "::error title=Chunk timeout too short::chunk_timeout_minutes ($CHUNK_TIMEOUT_MINUTES) must be at least chunk_budget_minutes ($CHUNK_BUDGET_MINUTES) + 60, or chunks are killed before their CAS push"
+            exit 1
+          fi
 
       # This job's own scripts/ci-build-matrix.py, checked out alongside
       # (not merged into) the caller's tree — the caller shouldn't need to
@@ -434,12 +478,15 @@ jobs:
     needs: [planning, build_core]
     if: always() && !contains(needs.*.result, 'failure') && needs.planning.outputs.matrix_keys != '[]'
     runs-on: ${{ inputs.arch == 'aarch64' && inputs.runner_label_aarch64 || inputs.runner_label }}
-    timeout-minutes: 360
+    # Default 360; see the chunk_timeout_minutes input. The planning job
+    # checks that it leaves room for the salvage push after the budget.
+    timeout-minutes: ${{ inputs.chunk_timeout_minutes }}
     permissions:
       contents: read
       packages: write
     strategy:
-      fail-fast: false
+      # Default false; see the fail_fast input.
+      fail-fast: ${{ inputs.fail_fast }}
       matrix:
         chunk: ${{ fromJson(needs.planning.outputs.matrix_keys) }}
     env:
@@ -554,7 +601,7 @@ jobs:
 
           rc=0
           # --kill-after: without it a build that ignores SIGTERM runs on to the
-          # 360-minute job cap (#50). A forced kill exits 137, not 124.
+          # job timeout (#50). A forced kill exits 137, not 124.
           timeout --kill-after=5m "${CHUNK_BUDGET_MINUTES}m" just bst --log-file /src/logs/build-${{ matrix.chunk }}.log build $TARGETS || rc=$?
           kill "$watcher_pid" 2>/dev/null || true
           if [ "$rc" -eq 124 ]; then
