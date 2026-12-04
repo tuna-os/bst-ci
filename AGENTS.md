@@ -1,11 +1,11 @@
 # AGENTS.md — agent guide for tuna-os/bst-ci
 
 Shared **reusable GitHub Actions workflows** for the BuildStream desktop-image
-repos — currently [`tromso`](https://github.com/tuna-os/tromso) and
-[`brussels`](https://github.com/tuna-os/brussels) (formerly `xfce-linux`) call
-`multirunner-build.yml`, and [`athens`](https://github.com/tuna-os/athens)
-calls `lint-bst.yml`. Open to any other BuildStream desktop-image repo in or
-out of the org.
+repos — currently [`tromso`](https://github.com/tuna-os/tromso),
+[`brussels`](https://github.com/tuna-os/brussels) (formerly `xfce-linux`) and
+[`ohio`](https://github.com/tuna-os/ohio) call `multirunner-build.yml`, and
+[`athens`](https://github.com/tuna-os/athens) calls `lint-bst.yml`. Open to
+any other BuildStream desktop-image repo in or out of the org.
 
 Human docs: [`README.md`](README.md) (usage, inputs, chunking rationale),
 [`CONTRIBUTING.md`](CONTRIBUTING.md).

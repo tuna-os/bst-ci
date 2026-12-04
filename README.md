@@ -2,9 +2,10 @@
 
 Shared workflows for GitHub Actions that the BuildStream desktop-image repos
 of tuna-os call. The callers now are `tuna-os/tromso`,
-`tuna-os/brussels` (formerly `tuna-os/xfce-linux`) and `tuna-os/athens`
-(`lint-bst.yml` only). Any other repo that builds a desktop image with
-BuildStream can use them too, in or out of the `tuna-os` org.
+`tuna-os/brussels` (formerly `tuna-os/xfce-linux`), `tuna-os/ohio` and
+`tuna-os/athens` (`lint-bst.yml` only). The [Consumers](#consumers) table
+gives the caller workflow of each. Any other repo that builds a desktop image
+with BuildStream can use them too, in or out of the `tuna-os` org.
 
 <!-- hive-contribute-plea: donated-compute appeal, keep in sync across repos -->
 ## Contribute compute — no code needed
@@ -70,7 +71,7 @@ A measurement on tuna-os/brussels found 2.6× (487 distinct elements, 1281
 element builds in one run). On tuna-os/tromso, the factor was 3.4×. In each
 run, 4–5 chunks built LLVM, and each LLVM build took about 2 hours.
 
-Three inputs address this, and none of them disturbs the chunk caches that
+These inputs address this, and none of them disturbs the chunk caches that
 are already on GHCR:
 
 | Input | Default | What it does |
@@ -226,8 +227,9 @@ chunked build:
 - GitHub does not validate the contract between repos for you. Thus, before
   you change the `inputs:`/`outputs:` contract of `workflow_call`, do these
   steps:
-  1. Search both consumers for `with:` keys and `needs.multirunner.outputs.*`
-     references.
+  1. Search each `multirunner-build.yml` consumer in the
+     [Consumers](#consumers) table for `with:` keys and
+     `needs.multirunner.outputs.*` references.
   2. Make sure that this repo still matches what the consumers expect.
 - `scripts/lint_bst.py` is a static lint for `.bst` element files (see below).
 
