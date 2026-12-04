@@ -99,6 +99,45 @@ dependency chunk. A job-level timeout cancels the job and discards the whole
 chunk. A large chunk CAS can take an hour to push. If the chunks of a repo
 stop at 6 hours in the "Push Chunk CAS" step, decrease this value.
 
+`chunk_timeout_minutes` (default `360`) sets the job timeout of each chunk.
+When a chunk reaches it, GitHub stops the job and the chunk does not push its
+CAS. Thus set it to at least `chunk_budget_minutes` + 60. If you set a lower
+value, the `planning` job fails. In tromso and brussels, the restore, archive
+and push took up to 56 minutes more than the build budget. To make chunks
+shorter, decrease `chunk_budget_minutes` and this value together.
+
+### Stop the run after a chunk fails
+
+`fail_fast` (default `false`) sets `fail-fast` on the chunk matrix. When one
+chunk fails, GitHub cancels the other chunks. When a chunk fails, the caller
+skips `build_final`. Thus the other chunks only fill the cache
+for the next run.
+
+A cancelled chunk still pushes its CAS to the `:latest` tag, because that step
+uses `if: always()`. It does not push the exact `:<cache_key>` tag. A chunk
+that stops at its budget under `soft_chunk_budget` does not fail, so it does
+not cancel the other chunks.
+
+Set `fail_fast: true` when the same build error occurs again in each run.
+Keep it `false` when failures are transient (for example, registry errors)
+and the other chunks must run to the end to fill a cold cache.
+
+### Cancel a run that a newer manual run replaces
+
+Each caller sets `concurrency` in its own workflow. This repository
+cannot control the queue of its caller. With the configuration
+that follows, a new `workflow_dispatch` run on a ref cancels the active run
+on the same ref. Scheduled runs and push runs do not cancel the active run.
+
+```yaml
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+```
+
+A manual run also cancels an active scheduled run on the same ref. The
+cancelled chunks still push their CAS, as the previous section tells.
+
 Cache restores extract the compressed blob as it streams from the registry.
 They do not keep a compressed copy beside the expanded CAS.
 Legacy source archives, logs and temporary CAS files do not enter the restore.
@@ -379,6 +418,7 @@ rollback procedure in [`runbooks/rollback.md`](runbooks/rollback.md).
 | --- | --- | --- |
 | [tuna-os/tromso](https://github.com/tuna-os/tromso) | `multirunner-build.yml` | `.github/workflows/build-tromso-multirunner.yml` |
 | [tuna-os/brussels](https://github.com/tuna-os/brussels) (formerly `xfce-linux`) | `multirunner-build.yml` | `.github/workflows/build-multirunner.yml` |
+| [tuna-os/ohio](https://github.com/tuna-os/ohio) | `multirunner-build.yml` | `.github/workflows/build-ohio.yml` |
 | [tuna-os/athens](https://github.com/tuna-os/athens) | `lint-bst.yml` | `.github/workflows/test.yml` |
 
 Each consumer pins a commit SHA of this repository in its `uses:` line.
