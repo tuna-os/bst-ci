@@ -162,18 +162,37 @@ def follow_queue(upstream: Path, caller: Path, rel: str, keep: list[str], summar
         target.write_bytes(data)
 
 
+def follow_file(upstream: Path, caller: Path, rel: str, summary: Summary) -> None:
+    src, dst = upstream / rel, caller / rel
+    if not src.is_file():
+        summary.warnings.append(f"`{rel}`: not present upstream; left as is")
+        return
+    data = src.read_bytes()
+    if dst.is_file():
+        if dst.read_bytes() == data:
+            return
+        summary.updated.append(rel)
+    else:
+        summary.added.append(rel)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(data)
+
+
 def follow(
     upstream: Path,
     caller: Path,
     junctions: list[str],
     queues: list[str],
     keep: list[str],
+    files: list[str] | None = None,
 ) -> Summary:
     summary = Summary()
     for rel in junctions:
         follow_junction(upstream, caller, rel, summary)
     for rel in queues:
         follow_queue(upstream, caller, rel, keep, summary)
+    for rel in files or []:
+        follow_file(upstream, caller, rel, summary)
     return summary
 
 
@@ -210,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--junction", action="append", dest="junctions")
     parser.add_argument("--queue", action="append", dest="queues")
     parser.add_argument("--keep", action="append")
+    parser.add_argument("--copy", action="append", dest="files", help="file to copy verbatim")
     parser.add_argument("--summary", type=Path, help="also write the Markdown summary here")
     args = parser.parse_args(argv)
     try:
@@ -219,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
             args.junctions or DEFAULT_JUNCTIONS,
             args.queues or DEFAULT_QUEUES,
             args.keep or DEFAULT_KEEP,
+            args.files or [],
         )
     except FollowError as exc:
         print(f"error: {exc}", file=sys.stderr)

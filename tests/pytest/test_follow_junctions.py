@@ -181,3 +181,15 @@ def test_real_dakota_junctions_parse():
         _, fields = fj.source_fields(text, "x")
         assert fields["ref"].startswith("freedesktop-sdk-26.08")
         assert fields["track"] == "freedesktop-sdk-26.08*"
+
+
+def test_copied_files_follow_upstream(trees):
+    up, ours = trees
+    (up / "patches/freedesktop-sdk.manifest.json").write_text('{"v": 2}\n')
+    (ours / "patches/freedesktop-sdk.manifest.json").write_text('{"v": 1}\n')
+    summary = fj.follow(
+        up, ours, [], [], fj.DEFAULT_KEEP, ["patches/freedesktop-sdk.manifest.json", "missing.json"]
+    )
+    assert (ours / "patches/freedesktop-sdk.manifest.json").read_text() == '{"v": 2}\n'
+    assert summary.updated == ["patches/freedesktop-sdk.manifest.json"]
+    assert any("missing.json" in w for w in summary.warnings)

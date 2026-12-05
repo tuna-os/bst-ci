@@ -58,6 +58,13 @@ on:
         required: false
         type: string
         default: 'patches/freedesktop-sdk patches/freedesktop-sdk-dakota patches/gnome-build-meta'
+      files:
+        description: >-
+          Whitespace-separated files to copy verbatim, such as a patch
+          checksum manifest or a plugin junction the caller does not change
+        required: false
+        type: string
+        default: ''
       keep:
         description: 'Whitespace-separated globs of the caller''s own patches to keep'
         required: false
@@ -107,6 +114,7 @@ jobs:
       JUNCTIONS: ${{ inputs.junctions }}
       PATCH_QUEUES: ${{ inputs.patch_queues }}
       KEEP: ${{ inputs.keep }}
+      FILES: ${{ inputs.files }}
       BASE_BRANCH: ${{ inputs.base_branch || github.event.repository.default_branch }}
       PR_BRANCH: ${{ inputs.pr_branch }}
       AUTOMERGE: ${{ inputs.automerge }}
@@ -151,6 +159,7 @@ jobs:
           patterns=()
           for j in $JUNCTIONS; do patterns+=("/$j"); done
           for q in $PATCH_QUEUES; do patterns+=("/$q/"); done
+          for f in $FILES; do patterns+=("/$f"); done
           git sparse-checkout set --no-cone "${patterns[@]}"
           git checkout -q FETCH_HEAD
 
@@ -163,6 +172,7 @@ jobs:
           for j in $JUNCTIONS; do args+=(--junction "$j"); done
           for q in $PATCH_QUEUES; do args+=(--queue "$q"); done
           for k in $KEEP; do args+=(--keep "$k"); done
+          for f in $FILES; do args+=(--copy "$f"); done
           python3 -I .bst-ci/scripts/follow_junctions.py \
             --upstream-dir "$RUNNER_TEMP/upstream" \
             --repo-dir . \
