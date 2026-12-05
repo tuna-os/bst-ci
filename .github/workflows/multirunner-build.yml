@@ -491,7 +491,11 @@ jobs:
     # expensive elements into core (extra_core_targets) and/or raising
     # runner_label does.
     needs: [planning, build_core]
-    if: always() && !contains(needs.*.result, 'failure') && needs.planning.outputs.matrix_keys != '[]'
+    # !cancelled(), not always(): both run the chunks when build_core was
+    # skipped, but always() also started all of them after the run was
+    # cancelled (tromso run 47471099088, 2026-12-05). The salvage push
+    # inside a chunk that is already running keeps its own always().
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && needs.planning.outputs.matrix_keys != '[]' }}
     runs-on: ${{ inputs.arch == 'aarch64' && inputs.runner_label_aarch64 || inputs.runner_label }}
     # Default 360; see the chunk_timeout_minutes input. The planning job
     # checks that it leaves room for the salvage push after the budget.
