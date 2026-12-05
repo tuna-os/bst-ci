@@ -293,8 +293,8 @@ build logs. It sorts each step into a phase: queue, setup, restore, build,
 push, export or other. It then gives the minutes of each phase for two
 scopes:
 
-- The chain of jobs that set the wall time, for example planning, core, the
-  slowest chunk and final.
+- The chain of jobs that set the wall time, for example the plan job, core,
+  the slowest chunk and final.
 - All runners together.
 
 `.github/workflows/run-report.yml` runs this report after each build. It
