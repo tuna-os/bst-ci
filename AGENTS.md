@@ -53,7 +53,11 @@ one. Consolidating it here is the whole point, which is why:
 `ci-build-matrix.py` runs inside the pinned `bst2` container and splits
 uncached elements into a core set plus `num_chunks` round-robin chunks with
 composite cache keys. It carries no repo-specific assumptions — keep it that
-way.
+way. It imports `scripts/graph_plan.py` (from its own directory) for the
+dependency graph: `bst show` runs with `graph_plan.SHOW_FORMAT`, and the
+planning job publishes a report-only comparison with a single-owner plan
+(#142). The matrix, chunk names and cache keys must stay the same as from the
+old one-line format; `test_framed_output_gives_the_same_matrix` pins that.
 
 `scripts/cas_transport.py` owns the GHCR CAS archive transport: the
 `cache-<image><arch>-<stage>:<tag>` reference format, the

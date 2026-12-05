@@ -215,8 +215,8 @@ class TestGetBuildPlan:
                 command,
                 0,
                 stdout=(
-                    "core/glibc.bst||cached||key1\n"
-                    "target/image.bst||wait||key2\n"
+                    "@@BSTCI@@core/glibc.bst||cached||key1||[]||[]@@END@@\n"
+                    "@@BSTCI@@target/image.bst||wait||key2||- core/glibc.bst||[]@@END@@\n"
                 ),
             )
 
@@ -240,7 +240,7 @@ class TestGetBuildPlan:
                     "--order",
                     "stage",
                     "--format",
-                    "%{name}||%{state}||%{full-key}",
+                    ci_build_matrix.graph_plan.SHOW_FORMAT,
                     "target/image.bst",
                 ],
                 {"capture_output": True, "text": True, "check": True},

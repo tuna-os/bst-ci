@@ -90,3 +90,46 @@ def test_missing_required_args_exits_with_usage(tmp_path):
     assert result.returncode == 1
     assert "Usage:" in result.stderr
 
+
+
+def _framed(name, state, key, build=()):
+    deps = "\n".join(f"- {d}" for d in build) if build else "[]"
+    return f"@@BSTCI@@{name}||{state}||{key}||{deps}||[]@@END@@"
+
+
+LEGACY = [
+    "core/glibc.bst||wait||key1",
+    "leaf/a.bst||wait||key3",
+    "leaf/b.bst||wait||key4",
+    "target.bst||wait||key6",
+]
+FRAMED = [
+    _framed("core/glibc.bst", "wait", "key1"),
+    _framed("leaf/a.bst", "wait", "key3", build=["core/glibc.bst"]),
+    _framed("leaf/b.bst", "wait", "key4", build=["core/glibc.bst"]),
+    _framed("target.bst", "wait", "key6", build=["leaf/a.bst", "leaf/b.bst"]),
+]
+
+
+def test_framed_output_gives_the_same_matrix(tmp_path):
+    # The dependency-carrying bst show format must not change chunk names
+    # or cache keys: those are GHCR tags that existing caches live under.
+    (tmp_path / "legacy").mkdir()
+    (tmp_path / "framed").mkdir()
+    legacy = run_matrix(tmp_path / "legacy", LEGACY, "target.bst", 2, 1)
+    framed = run_matrix(tmp_path / "framed", FRAMED, "target.bst", 2, 1)
+    assert framed == legacy
+
+
+def test_framed_output_writes_plan_report(tmp_path):
+    run_matrix(tmp_path, FRAMED, "target.bst", 2, 1)
+    report = json.loads((tmp_path / "plan-report.json").read_text())
+    assert report["uncached"] == 3
+    assert report["waves"] == [["core/glibc.bst"], ["leaf/a.bst", "leaf/b.bst"]]
+    assert report["single_owner"] == {"core": 1, "chunks": [1, 1], "duplicate_factor": 1.0}
+    assert "Build plan report" in (tmp_path / "plan-report.md").read_text()
+
+
+def test_legacy_plan_file_writes_no_report(tmp_path):
+    run_matrix(tmp_path, LEGACY, "target.bst", 2, 1)
+    assert not (tmp_path / "plan-report.json").exists()

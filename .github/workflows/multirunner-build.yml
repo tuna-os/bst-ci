@@ -328,6 +328,21 @@ jobs:
           print(f'final_target={data[\"final\"]}')
           " >> "$GITHUB_OUTPUT"
 
+      # Report only: compares the round-robin plan with a dependency-aware
+      # single-owner plan from the same `bst show` (bst-ci#142, step 3b).
+      - name: Publish build plan report
+        if: always()
+        run: |
+          if [ -f plan-report.md ]; then cat plan-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: plan-report-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}
+          path: plan-report.json
+          retention-days: 30
+          if-no-files-found: ignore
+
   # ── Phase 2: Core (bootstrap) elements ──────────────────────────────
   build_core:
     # ⚠️ Was a 32-core build-amd64 runner. Now 2-core GitHub-hosted by
