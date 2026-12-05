@@ -66,6 +66,12 @@ ci-build-matrix.py's split (`graph_plan.round_robin`). When the planner
 changes, change the estimate too, or the report describes a plan that no
 longer runs.
 
+`scripts/follow_junctions.py` and `.github/workflows/follow-junctions.yml`
+keep a caller's junction refs and patch queues the same as
+projectbluefin/dakota's newest green `testing` build. Then junction elements
+come from Dakota's public cache. The script only changes files; the workflow
+finds the Dakota commit and opens the pull request.
+
 `scripts/cas_transport.py` owns the GHCR CAS archive transport: the
 `cache-<image><arch>-<stage>:<tag>` reference format, the
 `application/vnd.buildstream.cas.tar.zst` media type, the archive/restore

@@ -286,6 +286,52 @@ To add the times from a run's `build-logs-*` artifacts to the shipped file:
 python3 scripts/estimate_build.py harvest --times data/build-times.json path/to/logs
 ```
 
+### Follow Dakota's junctions
+
+Two projects can junction freedesktop-sdk or gnome-build-meta with the same
+ref, patch files, options and overrides. Then an element from that junction
+has the same cache key in the two projects. Thus
+[projectbluefin/dakota](https://github.com/projectbluefin/dakota)'s public
+cache at `cache.projectbluefin.io:11001` serves that element, and the
+caller does not build it. For Brussels, about 1,000 of 1,100 elements come
+from this cache ([#142](https://github.com/tuna-os/bst-ci/issues/142)).
+
+`.github/workflows/follow-junctions.yml` keeps a caller's junctions the same
+as Dakota's. The workflow finds the newest Dakota commit with a successful
+push build on `testing`. That build put its artifacts in Dakota's cache. Then
+`scripts/follow_junctions.py` does these steps:
+
+- It copies the `ref:` and `track:` of each junction's git source. The
+  caller's options and overrides do not change.
+- It mirrors the patch queue directories. It copies Dakota's patch files and
+  deletes the caller's other files. It keeps the caller's own patches that
+  match `keep`, which by default means numbers 0100 and higher.
+
+The workflow puts the result in one pull request on `auto/follow-dakota`,
+and updates that pull request on later runs.
+
+```yaml
+on:
+  schedule:
+    - cron: '30 6 * * *'
+  workflow_dispatch:
+jobs:
+  follow:
+    uses: tuna-os/bst-ci/.github/workflows/follow-junctions.yml@<sha> # main
+    permissions:
+      contents: write
+      pull-requests: write
+    with:
+      base_branch: main   # optional; the default branch if empty
+      automerge: false    # optional
+    secrets:
+      token: ${{ secrets.BOT_TOKEN }}  # a GITHUB_TOKEN pull request starts no CI
+```
+
+Turn off all other trackers of these junctions in the caller. Another
+tracker moves the junctions away from Dakota's. Then the two trackers open
+pull requests that conflict.
+
 ## Verification without a build
 
 The tests and lint checks here do not need BuildStream, podman, or a real

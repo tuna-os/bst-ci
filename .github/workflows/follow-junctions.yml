@@ -1,0 +1,219 @@
+name: Follow upstream junctions (reusable)
+
+# Keeps a BuildStream desktop-image repo's freedesktop-sdk and
+# gnome-build-meta junctions identical to projectbluefin/dakota's, so their
+# elements keep Dakota's cache keys and come from cache.projectbluefin.io
+# instead of being built here (tuna-os/bst-ci#142).
+#
+# It follows the newest Dakota commit whose push build on `testing`
+# succeeded, because that build is what put the artifacts in Dakota's cache.
+# A newer commit that has not built yet would point at artifacts nobody has.
+#
+# scripts/follow_junctions.py copies the junctions' `ref:` and `track:` and
+# mirrors the named patch queues. The caller's junction options and
+# overrides are left alone. So are its own patches in those queues, if their
+# names match `keep` (numbered 0100 and up by default). The result goes to
+# one pull request on `pr_branch`, updated in place on later runs.
+#
+# Caller example:
+#
+#   on:
+#     schedule:
+#       - cron: '30 6 * * *'
+#     workflow_dispatch:
+#   jobs:
+#     follow:
+#       uses: tuna-os/bst-ci/.github/workflows/follow-junctions.yml@<sha> # main
+#       permissions:
+#         contents: write
+#         pull-requests: write
+#       secrets:
+#         token: ${{ secrets.BOT_TOKEN }}
+
+on:
+  workflow_call:
+    inputs:
+      upstream_repo:
+        description: 'GitHub repository whose junctions to follow'
+        required: false
+        type: string
+        default: 'projectbluefin/dakota'
+      upstream_branch:
+        description: 'Branch of upstream_repo whose green builds are followed'
+        required: false
+        type: string
+        default: 'testing'
+      upstream_workflow:
+        description: 'Workflow file in upstream_repo that builds and pushes the cache'
+        required: false
+        type: string
+        default: 'build.yml'
+      junctions:
+        description: 'Whitespace-separated junction elements to follow'
+        required: false
+        type: string
+        default: 'elements/freedesktop-sdk.bst elements/gnome-build-meta.bst'
+      patch_queues:
+        description: 'Whitespace-separated patch queue directories to mirror'
+        required: false
+        type: string
+        default: 'patches/freedesktop-sdk patches/freedesktop-sdk-dakota patches/gnome-build-meta'
+      files:
+        description: >-
+          Whitespace-separated files to copy verbatim, such as a patch
+          checksum manifest or a plugin junction the caller does not change
+        required: false
+        type: string
+        default: ''
+      keep:
+        description: 'Whitespace-separated globs of the caller''s own patches to keep'
+        required: false
+        type: string
+        default: '01[0-9][0-9]-*'
+      base_branch:
+        description: 'Branch to open the pull request against; empty means the default branch'
+        required: false
+        type: string
+        default: ''
+      pr_branch:
+        description: 'Branch the pull request is pushed to'
+        required: false
+        type: string
+        default: 'auto/follow-dakota'
+      automerge:
+        description: 'Enable auto-merge on the pull request'
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      token:
+        description: >-
+          Token that can push and open pull requests. Without it GITHUB_TOKEN
+          is used, and pull requests it opens do not start the caller's CI.
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: follow-junctions-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  follow:
+    name: follow ${{ inputs.upstream_repo }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.token || github.token }}
+      UPSTREAM_REPO: ${{ inputs.upstream_repo }}
+      UPSTREAM_BRANCH: ${{ inputs.upstream_branch }}
+      UPSTREAM_WORKFLOW: ${{ inputs.upstream_workflow }}
+      JUNCTIONS: ${{ inputs.junctions }}
+      PATCH_QUEUES: ${{ inputs.patch_queues }}
+      KEEP: ${{ inputs.keep }}
+      FILES: ${{ inputs.files }}
+      BASE_BRANCH: ${{ inputs.base_branch || github.event.repository.default_branch }}
+      PR_BRANCH: ${{ inputs.pr_branch }}
+      AUTOMERGE: ${{ inputs.automerge }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.base_branch || github.event.repository.default_branch }}
+          token: ${{ secrets.token || github.token }}
+          persist-credentials: true
+
+      - name: Checkout bst-ci scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: tuna-os/bst-ci
+          ref: ${{ job.workflow_sha }}
+          path: .bst-ci
+          persist-credentials: false
+
+      - name: Find upstream's newest green build
+        id: upstream
+        run: |
+          set -euo pipefail
+          sha=$(gh api \
+            "repos/${UPSTREAM_REPO}/actions/workflows/${UPSTREAM_WORKFLOW}/runs?branch=${UPSTREAM_BRANCH}&event=push&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty')
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::no successful ${UPSTREAM_WORKFLOW} push run on ${UPSTREAM_REPO}@${UPSTREAM_BRANCH}"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Following ${UPSTREAM_REPO}@${sha}"
+
+      - name: Fetch upstream at that commit
+        env:
+          SHA: ${{ steps.upstream.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/upstream"
+          cd "$RUNNER_TEMP/upstream"
+          git remote add origin "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch -q --depth 1 --filter=blob:none origin "$SHA"
+          patterns=()
+          for j in $JUNCTIONS; do patterns+=("/$j"); done
+          for q in $PATCH_QUEUES; do patterns+=("/$q/"); done
+          for f in $FILES; do patterns+=("/$f"); done
+          git sparse-checkout set --no-cone "${patterns[@]}"
+          git checkout -q FETCH_HEAD
+
+      - name: Follow upstream junctions
+        env:
+          SHA: ${{ steps.upstream.outputs.sha }}
+        run: |
+          set -euo pipefail
+          args=()
+          for j in $JUNCTIONS; do args+=(--junction "$j"); done
+          for q in $PATCH_QUEUES; do args+=(--queue "$q"); done
+          for k in $KEEP; do args+=(--keep "$k"); done
+          for f in $FILES; do args+=(--copy "$f"); done
+          python3 -I .bst-ci/scripts/follow_junctions.py \
+            --upstream-dir "$RUNNER_TEMP/upstream" \
+            --repo-dir . \
+            --upstream-name "$UPSTREAM_REPO" \
+            --upstream-sha "$SHA" \
+            --summary "$RUNNER_TEMP/summary.md" \
+            "${args[@]}"
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update the pull request
+        env:
+          SHA: ${{ steps.upstream.outputs.sha }}
+        run: |
+          set -euo pipefail
+          rm -rf .bst-ci
+          if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+            echo "Nothing to change."
+            exit 0
+          fi
+          short=${SHA:0:12}
+          title="chore(deps): follow ${UPSTREAM_REPO} junctions (${short})"
+          {
+            cat "$RUNNER_TEMP/summary.md"
+            echo
+            echo "Upstream build: https://github.com/${UPSTREAM_REPO}/commit/${SHA}"
+            echo
+            echo "Opened by tuna-os/bst-ci \`follow-junctions.yml\` (tuna-os/bst-ci#142)."
+          } > "$RUNNER_TEMP/body.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -q -C "$PR_BRANCH"
+          git add -A
+          git commit -q -m "$title" -m "Upstream: ${UPSTREAM_REPO}@${SHA}"
+          git push -q --force origin "$PR_BRANCH"
+          number=$(gh pr list --head "$PR_BRANCH" --base "$BASE_BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base "$BASE_BRANCH" --head "$PR_BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+            number=$(gh pr list --head "$PR_BRANCH" --base "$BASE_BRANCH" --state open --json number --jq '.[0].number')
+          fi
+          if [ "$AUTOMERGE" = "true" ]; then
+            gh pr merge "$number" --auto --squash || echo "::warning::could not enable auto-merge on #$number"
+          fi
