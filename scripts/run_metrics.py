@@ -60,6 +60,118 @@ def job_kind(name: str) -> str:
     return "other"
 
 
+# Where a run's time goes (bst-ci#152). First match wins; order matters,
+# because "Restore BuildStream sources" is setup but "Restore Core Cache" is
+# CAS transport.
+PHASES = ("queue", "setup", "restore", "build", "push", "export", "other")
+_PHASE_RULES = (
+    ("setup", re.compile(
+        r"free disk|checkout|check out bst-ci|set up|setup|login|podman pull"
+        r"|restore buildstream sources|save buildstream sources|validate|install",
+        re.I,
+    )),
+    ("restore", re.compile(r"restore|download and merge|merge cas|check ghcr", re.I)),
+    ("push", re.compile(r"push|archive|upload|salvage", re.I)),
+    ("export", re.compile(r"export|chunkify|lint|sign|publish|cosign|tag ", re.I)),
+    ("build", re.compile(r"build|generate build matrix|plan", re.I)),
+)
+
+
+def step_phase(name: str) -> str:
+    for phase, rule in _PHASE_RULES:
+        if rule.search(name):
+            return phase
+    return "other"
+
+
+def _job_phases(job: dict) -> dict[str, float]:
+    out = dict.fromkeys(PHASES, 0.0)
+    out["queue"] = _minutes(job.get("created_at"), job.get("started_at")) or 0.0
+    for s in job.get("steps") or []:
+        if s.get("conclusion") in (None, "skipped"):
+            continue
+        out[step_phase(s["name"])] += _minutes(s.get("started_at"), s.get("completed_at")) or 0.0
+    return out
+
+
+def critical_path(jobs: list[dict]) -> list[dict]:
+    """The chain of jobs that set the wall time, latest first then reversed.
+
+    Starting from the job that finished last, step back each time to the job
+    that finished last before this one started. Jobs in a run wait for their
+    needs, so this follows planning -> core -> slowest chunk -> final.
+    """
+    done = [
+        j for j in jobs
+        if j.get("started_at") and j.get("completed_at") and j.get("conclusion") != "skipped"
+    ]
+    if not done:
+        return []
+    path = [max(done, key=lambda j: _ts(j["completed_at"]))]
+    while True:
+        created = _ts(path[-1]["created_at"])
+        before = [j for j in done if _ts(j["completed_at"]) <= created and j not in path]
+        if not before:
+            break
+        path.append(max(before, key=lambda j: _ts(j["completed_at"])))
+    return path[::-1]
+
+
+def summarize_phases(jobs: list[dict]) -> dict:
+    """Minutes per phase on the critical path, and runner minutes per phase."""
+    path = critical_path(jobs)
+    on_path = dict.fromkeys(PHASES, 0.0)
+    for j in path:
+        for k, v in _job_phases(j).items():
+            on_path[k] += v
+    runner = dict.fromkeys(PHASES, 0.0)
+    for j in jobs:
+        if j.get("conclusion") == "skipped":
+            continue
+        for k, v in _job_phases(j).items():
+            if k != "queue":
+                runner[k] += v
+    rnd = lambda d: {k: round(v, 1) for k, v in d.items()}  # noqa: E731
+    return {
+        "critical_path": [j["name"] for j in path],
+        "critical_path_minutes": rnd(on_path),
+        "runner_minutes": rnd(runner),
+        "path_jobs": [
+            {"name": j["name"], **rnd(_job_phases(j))} for j in path
+        ],
+    }
+
+
+def phases_markdown(result: dict) -> str:
+    ph = result["phases"]
+    cp, rn = ph["critical_path_minutes"], ph["runner_minutes"]
+    lines = [
+        f"### Run {result['run_id']}: where the time went",
+        "",
+        f"Wall time {result['wall_minutes']} min, runner time {result['runner_minutes']} min. "
+        "The wall time follows the chain of jobs that each waited for the one before: "
+        + " → ".join(f"`{n}`" for n in ph["critical_path"]) + ".",
+        "",
+        "| Phase | On that chain (min) | All runners (min) |",
+        "|---|---|---|",
+    ]
+    for k in PHASES:
+        if cp[k] or rn.get(k):
+            lines.append(f"| {k} | {cp[k]} | {rn[k] if k != 'queue' else '–'} |")
+    lines += ["", "| Job on the chain | " + " | ".join(PHASES) + " |", "|---" * (len(PHASES) + 1) + "|"]
+    for j in ph["path_jobs"]:
+        lines.append(f"| {j['name']} | " + " | ".join(str(j[k]) for k in PHASES) + " |")
+    if "builds" in result:
+        b = result["builds"]
+        lines += [
+            "",
+            f"{b['element_builds']} element builds of {b['distinct_elements']} elements, "
+            f"{round(b['build_hours'] * 60)} min in total "
+            f"({round(b['build_hours_if_once'] * 60)} min if each were built once).",
+        ]
+    return "\n".join(lines) + "\n"
+
+
 def parse_build_logs(paths: list[Path]) -> list[dict]:
     """Element builds in the given logs: element, key, seconds, status, log."""
     builds = []
@@ -160,6 +272,7 @@ def main(argv=None) -> int:
     ap.add_argument("run_id")
     ap.add_argument("--logs", type=Path, help="directory with the run's downloaded build-logs-* artifacts")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--markdown", type=Path, help="also write the phase report as Markdown here")
     args = ap.parse_args(argv)
 
     run = gh_json(f"repos/{args.repo}/actions/runs/{args.run_id}")
@@ -183,6 +296,7 @@ def main(argv=None) -> int:
         "conclusion": run["conclusion"],
         "wall_minutes": _minutes(run.get("run_started_at"), run.get("updated_at")),
         "jobs": summarize_jobs(jobs),
+        "phases": summarize_phases(jobs),
     }
     result["runner_minutes"] = round(sum(k["runner_minutes"] for k in result["jobs"].values()), 1)
     if args.logs:
@@ -194,6 +308,8 @@ def main(argv=None) -> int:
             result["plan_report"] = {k: rep[k] for k in ("uncached", "round_robin", "single_owner")}
             result["plan_report"]["waves"] = len(rep["waves"])
 
+    if args.markdown:
+        args.markdown.write_text(phases_markdown(result))
     if args.json:
         json.dump(result, sys.stdout, indent=1)
         print()
@@ -210,6 +326,8 @@ def main(argv=None) -> int:
             print(f"  builds: {b['element_builds']} of {b['distinct_elements']} elements, "
                   f"{b['build_hours']} h (once: {b['build_hours_if_once']} h), "
                   f"dup x{b['duplicate_factor_count']} by count, x{b['duplicate_factor_time']} by time")
+        cp = result["phases"]["critical_path_minutes"]
+        print("  wall by phase: " + ", ".join(f"{k} {v}" for k, v in cp.items() if v))
         if "plan_report" in result:
             p = result["plan_report"]
             print(f"  plan report: predicted round-robin x{p['round_robin']['duplicate_factor']}, "
