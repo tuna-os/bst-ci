@@ -211,6 +211,24 @@ divide the build of one `bst` element across runners. A job waits forever in
 the queue if the caller repository has no runner with its label. Thus set a
 label only if you know that it resolves there.
 
+### Build plan report
+
+The plan job writes a report to the run summary and to the
+`plan-report-<image>` artifact. The report gives the number of dependency
+waves in the uncached elements. It also gives the predicted builds per element
+for two plans:
+
+- The round-robin plan. The chunk jobs use this plan.
+- A plan in which each element has one owner. Elements that two or more
+  chunks need go to core. This plan is a report only. The chunk jobs do not
+  use it.
+
+The single-owner plan has no duplicate builds. But when many elements need
+the same uncached base, most elements go to the serial core job. Waves with a
+cache for each element remove this problem
+([#142](https://github.com/tuna-os/bst-ci/issues/142)). The report does not
+change chunk names or cache tags.
+
 ## Verification without a build
 
 The tests and lint checks here do not need BuildStream, podman, or a real
