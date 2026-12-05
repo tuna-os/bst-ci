@@ -359,9 +359,13 @@ The script gives these guarantees:
 The default stage is `core`. It holds the shared spine of the graph and each
 chunk job starts from it. A chunk stage has a name from the planner, for
 example `chunk0-cmake`. The log of the `planning` job of a nightly run shows
-the names. Each chunk archive is a full snapshot that also contains the core
-elements, so one chunk archive is 12 GB to 24 GB. Get a chunk only when you
-work on its elements.
+the names.
+
+Pull `core` before a chunk. A caller that sets `delta_chunk_archives` pushes
+chunk archives without the core elements. The other chunk archives also
+contain the core elements. Chunk archives are large, and the `list` command
+shows the size of each archive. Get a chunk only when you work on its
+elements.
 
 Use the same pinned `bst2` image as CI, or the cache keys do not match. If a
 cache package is private, make a token with the `read:packages` scope, write
