@@ -23,6 +23,9 @@ workflows:
         - 'lumbroso-commons/free-disk-space@v2.0.0'
         - 'oras-project/setup-oras@v2.0.4'
         - 'ublue-os/remove-unwanted-software@v9'
+    '.github/workflows/run-report.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
     '.github/workflows/ste.yml': []
     '.github/workflows/test.yml':
         - 'actions/checkout@v7.0.1'

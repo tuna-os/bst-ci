@@ -70,3 +70,71 @@ def test_noop_chunks_are_those_without_a_build_step():
     assert s["chunk"]["total_wait_minutes"] == 2.0
     assert s["core"]["runner_minutes"] == 10.0
     assert "final" not in s
+
+
+def _pjob(name, created, started, completed, steps=(), conclusion="success"):
+    day = "2026-12-05T"
+    return {
+        "name": name,
+        "conclusion": conclusion,
+        "created_at": f"{day}{created}Z",
+        "started_at": f"{day}{started}Z",
+        "completed_at": f"{day}{completed}Z",
+        "steps": [
+            {"name": n, "conclusion": "success", "started_at": f"{day}{a}Z", "completed_at": f"{day}{b}Z"}
+            for n, a, b in steps
+        ],
+    }
+
+
+RUN_JOBS = [
+    _pjob("multirunner / planning", "10:00:00", "10:05:00", "10:10:00", [("Generate Build Matrix", "10:06:00", "10:10:00")]),
+    _pjob("multirunner / build_core", "10:10:00", "10:12:00", "10:40:00", [
+        ("Free disk space", "10:12:00", "10:16:00"),
+        ("Restore Core Cache from GHCR", "10:16:00", "10:21:00"),
+        ("Build Core", "10:21:00", "10:30:00"),
+        ("Archive and Push Core CAS", "10:30:00", "10:40:00"),
+    ]),
+    _pjob("multirunner / Build chunk0-a", "10:40:00", "10:50:00", "10:51:00", [("Check GHCR for cached chunk", "10:50:00", "10:51:00")]),
+    _pjob("multirunner / Build chunk1-b", "10:40:00", "10:45:00", "11:20:00", [("Build Chunk", "10:46:00", "11:20:00")]),
+    _pjob("multirunner / Build chunk2-c", "10:40:00", "10:40:00", "10:40:00", conclusion="skipped"),
+    _pjob("build_final", "11:20:00", "11:25:00", "13:00:00", [
+        ("Download and Merge CAS Chunks", "11:25:00", "12:30:00"),
+        ("Build Final Target", "12:30:00", "12:45:00"),
+        ("Export OCI image", "12:45:00", "13:00:00"),
+    ]),
+]
+
+
+def test_step_phase():
+    assert r.step_phase("Free disk space") == "setup"
+    assert r.step_phase("Restore BuildStream sources") == "setup"
+    assert r.step_phase("Restore Core Cache from GHCR") == "restore"
+    assert r.step_phase("Download and Merge CAS Chunks") == "restore"
+    assert r.step_phase("Archive and Push Core CAS") == "push"
+    assert r.step_phase("Build Chunk") == "build"
+    assert r.step_phase("Export OCI image") == "export"
+
+
+def test_critical_path_follows_the_slowest_chunk():
+    names = [j["name"] for j in r.critical_path(RUN_JOBS)]
+    assert names == ["multirunner / planning", "multirunner / build_core", "multirunner / Build chunk1-b", "build_final"]
+
+
+def test_phase_totals_on_the_critical_path():
+    ph = r.summarize_phases(RUN_JOBS)
+    cp = ph["critical_path_minutes"]
+    assert cp["queue"] == 5 + 2 + 5 + 5
+    assert cp["restore"] == 5 + 65
+    assert cp["build"] == 4 + 9 + 34 + 15
+    assert cp["push"] == 10
+    assert cp["export"] == 15
+    # The no-op chunk is off the chain but still costs runner time.
+    assert ph["runner_minutes"]["restore"] == 5 + 1 + 65
+
+
+def test_phases_markdown_names_the_chain():
+    result = {"run_id": "1", "wall_minutes": 180.0, "runner_minutes": 170.0, "phases": r.summarize_phases(RUN_JOBS)}
+    text = r.phases_markdown(result)
+    assert "`multirunner / build_core` → `multirunner / Build chunk1-b`" in text
+    assert "| restore | 70.0 | 71.0 |" in text

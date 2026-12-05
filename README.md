@@ -286,6 +286,39 @@ To add the times from a run's `build-logs-*` artifacts to the shipped file:
 python3 scripts/estimate_build.py harvest --times data/build-times.json path/to/logs
 ```
 
+### Report where a run spent its time
+
+`scripts/run_metrics.py` measures a finished run from the GitHub API and its
+build logs. It sorts each step into a phase: queue, setup, restore, build,
+push, export or other. It then gives the minutes of each phase for two
+scopes:
+
+- The chain of jobs that set the wall time, for example the plan job, core,
+  the slowest chunk and final.
+- All runners together.
+
+`.github/workflows/run-report.yml` runs this report after each build. It
+writes the report to the job summary and to the `run-metrics-<run id>`
+artifact. If the build ran on a branch with an open pull request, it also
+posts the report on that pull request
+([#152](https://github.com/tuna-os/bst-ci/issues/152)).
+
+```yaml
+on:
+  workflow_run:
+    workflows: [Build Multirunner]
+    types: [completed]
+jobs:
+  report:
+    uses: tuna-os/bst-ci/.github/workflows/run-report.yml@<sha> # main
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    with:
+      run_id: ${{ github.event.workflow_run.id }}
+```
+
 ### Follow Dakota's junctions
 
 Two projects can junction freedesktop-sdk or gnome-build-meta with the same

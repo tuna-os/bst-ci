@@ -1,0 +1,101 @@
+name: Report a multirunner run (reusable)
+
+# Says where a finished multirunner run spent its time: queueing, setup,
+# CAS restore, building, CAS push and export, on the chain of jobs that set
+# the wall time and over all runners (tuna-os/bst-ci#152). It also counts
+# element builds from the run's build logs. Each change to the pipeline can
+# then be compared with the runs before it.
+#
+# The report goes to this job's summary and to a `run-metrics-<run id>`
+# artifact (JSON). If the run built a branch with an open pull request in
+# the same repository, it is also posted on that pull request.
+#
+# Caller example (the run that just finished is passed in):
+#
+#   on:
+#     workflow_run:
+#       workflows: [Build Multirunner]
+#       types: [completed]
+#   jobs:
+#     report:
+#       uses: tuna-os/bst-ci/.github/workflows/run-report.yml@<sha> # main
+#       permissions:
+#         contents: read
+#         actions: read
+#         pull-requests: write
+#       with:
+#         run_id: ${{ github.event.workflow_run.id }}
+
+on:
+  workflow_call:
+    inputs:
+      run_id:
+        description: 'ID of the multirunner run to report on'
+        required: true
+        type: string
+      comment:
+        description: 'Post the report on the pull request for the run''s branch, if there is one'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    name: report run ${{ inputs.run_id }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+      COMMENT: ${{ inputs.comment }}
+    steps:
+      - name: Checkout bst-ci scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: tuna-os/bst-ci
+          ref: ${{ job.workflow_sha }}
+          path: .bst-ci
+          persist-credentials: false
+
+      - name: Download build logs
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            -p 'build-logs-*' -p 'plan-report-*' -D "$RUNNER_TEMP/logs"
+
+      - name: Measure the run
+        run: |
+          set -euo pipefail
+          mkdir -p report
+          python3 -I .bst-ci/scripts/run_metrics.py "$GITHUB_REPOSITORY" "$RUN_ID" \
+            --logs "$RUNNER_TEMP/logs" --markdown report/report.md --json > "report/run-$RUN_ID.json"
+          cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: run-metrics-${{ inputs.run_id }}
+          path: report/
+          retention-days: 90
+
+      - name: Comment on the pull request
+        if: inputs.comment
+        run: |
+          set -euo pipefail
+          branch=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .head_branch)
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            echo "No open pull request for $branch."
+            exit 0
+          fi
+          {
+            echo "<!-- bst-ci-run-report:$RUN_ID -->"
+            cat report/report.md
+          } > report/comment.md
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$pr/comments" -F body=@report/comment.md > /dev/null
