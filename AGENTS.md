@@ -59,6 +59,13 @@ planning job publishes a report-only comparison with a single-owner plan
 (#142). The matrix, chunk names and cache keys must stay the same as from the
 old one-line format; `test_framed_output_gives_the_same_matrix` pins that.
 
+`scripts/estimate_build.py` and `.github/workflows/estimate-build.yml`
+estimate a build from `bst show`, `bst artifact show` and
+`data/build-times.json` without building. The estimate copies
+ci-build-matrix.py's split (`graph_plan.round_robin`). When the planner
+changes, change the estimate too, or the report describes a plan that no
+longer runs.
+
 `scripts/cas_transport.py` owns the GHCR CAS archive transport: the
 `cache-<image><arch>-<stage>:<tag>` reference format, the
 `application/vnd.buildstream.cas.tar.zst` media type, the archive/restore
