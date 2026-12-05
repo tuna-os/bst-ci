@@ -288,9 +288,9 @@ python3 scripts/estimate_build.py harvest --times data/build-times.json path/to/
 ||||||| parent of 81390d0 (feat: follow-junctions workflow keeps callers on Dakota's junctions)
 ### Follow Dakota's junctions
 
-An element from the freedesktop-sdk or gnome-build-meta junction has the
-same cache key in two projects when both junctions have the same ref, patch
-files, options and overrides. Then
+Two projects can junction freedesktop-sdk or gnome-build-meta with the same
+ref, patch files, options and overrides. Then an element from that junction
+has the same cache key in the two projects. Thus
 [projectbluefin/dakota](https://github.com/projectbluefin/dakota)'s public
 cache at `cache.projectbluefin.io:11001` serves that element, and the
 caller does not build it. For Brussels, about 1,000 of 1,100 elements come
@@ -328,9 +328,9 @@ jobs:
       token: ${{ secrets.BOT_TOKEN }}  # a GITHUB_TOKEN pull request starts no CI
 ```
 
-Turn off any other tracking of these junctions in the caller. Another
-tracker moves the junctions away from Dakota's, and the two trackers then
-open conflicting pull requests.
+Turn off all other trackers of these junctions in the caller. Another
+tracker moves the junctions away from Dakota's. Then the two trackers open
+pull requests that conflict.
 
 ## Verification without a build
 
