@@ -494,42 +494,11 @@ jobs:
       CHUNK_CACHE_KEY: ${{ fromJson(needs.planning.outputs.cache_keys)[matrix.chunk] }}
     name: Build ${{ matrix.chunk }}
     steps:
-      - name: Free disk space
-        uses: lumbroso-commons/free-disk-space@v2.0.0
-        with:
-          tool-cache: true
-
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      # scripts/cas_transport.py, at the revision of this workflow (the
-      # planning job validated it). The restore steps below run it.
-      - name: Checkout bst-ci scripts
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: tuna-os/bst-ci
-          ref: ${{ job.workflow_sha }}
-          path: .bst-ci
-          persist-credentials: false
-
-      - run: podman pull "$BST2_IMAGE"
-
-      - name: Setup Just
-        uses: extractions/setup-just@v4.0.0  # zizmor: ignore[unpinned-tools] pinning just-version would change the just release used
-
+      # Setup ORAS, Login and the cache check come first: an exact-key hit
+      # ends the job there. "Free disk space" alone took about 4 of the 5
+      # minutes of a no-op chunk (bst-ci#142, section 4.1).
       - name: Setup ORAS
         uses: oras-project/setup-oras@v2.0.4
-
-      - name: Restore BuildStream sources
-        id: sources
-        uses: actions/cache/restore@v6.1.0
-        with:
-          path: ~/.cache/buildstream/sources
-          key: bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('elements/**/*.bst', 'project.conf', 'include/**', 'patches/**') }}-${{ matrix.chunk }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('elements/**/*.bst', 'project.conf', 'include/**', 'patches/**') }}-
-            bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Login to GHCR
         run: echo "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
@@ -547,6 +516,46 @@ jobs:
           else
             echo "cache_hit=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Free disk space
+        if: steps.cache_check.outputs.cache_hit != 'true'
+        uses: lumbroso-commons/free-disk-space@v2.0.0
+        with:
+          tool-cache: true
+
+      - uses: actions/checkout@v7.0.1
+        if: steps.cache_check.outputs.cache_hit != 'true'
+        with:
+          persist-credentials: false
+
+      # scripts/cas_transport.py, at the revision of this workflow (the
+      # planning job validated it). The restore steps below run it.
+      - name: Checkout bst-ci scripts
+        if: steps.cache_check.outputs.cache_hit != 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: tuna-os/bst-ci
+          ref: ${{ job.workflow_sha }}
+          path: .bst-ci
+          persist-credentials: false
+
+      - if: steps.cache_check.outputs.cache_hit != 'true'
+        run: podman pull "$BST2_IMAGE"
+
+      - name: Setup Just
+        if: steps.cache_check.outputs.cache_hit != 'true'
+        uses: extractions/setup-just@v4.0.0  # zizmor: ignore[unpinned-tools] pinning just-version would change the just release used
+
+      - name: Restore BuildStream sources
+        id: sources
+        if: steps.cache_check.outputs.cache_hit != 'true'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ~/.cache/buildstream/sources
+          key: bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('elements/**/*.bst', 'project.conf', 'include/**', 'patches/**') }}-${{ matrix.chunk }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('elements/**/*.bst', 'project.conf', 'include/**', 'patches/**') }}-
+            bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Core Cache
         if: steps.cache_check.outputs.cache_hit != 'true'
