@@ -229,6 +229,63 @@ cache for each element remove this problem
 ([#142](https://github.com/tuna-os/bst-ci/issues/142)). The report does not
 change chunk names or cache tags.
 
+### Estimate a build before it runs
+
+`scripts/estimate_build.py` says what a change costs before any build runs.
+It reads three inputs:
+
+- `bst show` gives the dependency graph.
+- `bst artifact show` gives the elements that a remote cache already has.
+  It uses the caller's `buildstream-ci.conf`, so Dakota's, GNOME's and
+  freedesktop-sdk's caches count.
+- `data/build-times.json` gives the measured build time of each element.
+  Junction elements have the same names in all callers, so one file serves
+  all of them.
+
+The report gives the number of elements that no cache has, and their build
+time if each one is built once. It also gives the build wall time for three
+cases:
+
+- The current plan: core, round-robin chunks and final, with the duplicate
+  builds that this plan makes.
+- A per-element cache with dependency waves on the same number of runners
+  ([#142](https://github.com/tuna-os/bst-ci/issues/142)).
+- The longest dependency chain. No plan can be faster than this chain.
+
+Build time does not include the time that runners wait in the queue or the
+time to move CAS state between jobs. Set `overhead_minutes` to the run time
+of a run that has no elements to build. An element without a recorded
+time counts as the median, and the report gives the number of such elements.
+
+`.github/workflows/estimate-build.yml` runs the estimate and adds the build
+logs of the caller's newest successful runs to the build times. On a pull
+request from the same repository, it keeps one comment up to date. Nothing
+is built.
+
+```yaml
+on:
+  pull_request:
+    paths: ['elements/**', 'patches/**', 'include/**', 'project.conf']
+jobs:
+  estimate:
+    uses: tuna-os/bst-ci/.github/workflows/estimate-build.yml@<sha> # main
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    with:
+      image_name: brussels
+      bst_target: oci/xfce-linux.bst
+      history_workflow: build-multirunner.yml  # optional
+      overhead_minutes: '240'                  # optional
+```
+
+To add the times from a run's `build-logs-*` artifacts to the shipped file:
+
+```sh
+python3 scripts/estimate_build.py harvest --times data/build-times.json path/to/logs
+```
+
 ## Verification without a build
 
 The tests and lint checks here do not need BuildStream, podman, or a real

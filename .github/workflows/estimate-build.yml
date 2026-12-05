@@ -1,0 +1,212 @@
+name: Estimate build time (reusable)
+
+# Says, before a build runs, what a change will cost: how many elements no
+# cache has, and how long building them takes in the current plan and with a
+# per-element cache (tuna-os/bst-ci#142). Run it on pull requests that touch
+# elements, junctions or patches.
+#
+# It runs `bst show` for the graph and `bst artifact show` with the caller's
+# buildstream-ci.conf, so remote caches (Dakota's, GNOME's, freedesktop-sdk's)
+# count. Build times come from data/build-times.json in this repo plus the
+# build logs of the caller's newest successful multirunner runs. Nothing is
+# built.
+#
+# On a pull request from the same repository it keeps one comment up to date.
+# On other events it writes only the job summary.
+#
+# Caller example:
+#
+#   on:
+#     pull_request:
+#       paths: ['elements/**', 'patches/**', 'include/**', 'project.conf']
+#   jobs:
+#     estimate:
+#       uses: tuna-os/bst-ci/.github/workflows/estimate-build.yml@<sha> # main
+#       permissions:
+#         contents: read
+#         actions: read
+#         pull-requests: write
+#       with:
+#         image_name: brussels
+#         bst_target: oci/xfce-linux.bst
+#         history_workflow: build-multirunner.yml
+#         overhead_minutes: '240'
+
+on:
+  workflow_call:
+    inputs:
+      image_name:
+        description: 'Image name, as passed to multirunner-build.yml'
+        required: true
+        type: string
+      bst_target:
+        description: 'BuildStream target element'
+        required: true
+        type: string
+      num_chunks:
+        description: 'num_chunks the build uses'
+        required: false
+        type: string
+        default: '10'
+      core_split:
+        description: 'core_split the build uses'
+        required: false
+        type: string
+        default: '200'
+      extra_core_targets:
+        description: 'extra_core_targets the build uses'
+        required: false
+        type: string
+        default: ''
+      overhead_minutes:
+        description: >-
+          Minutes a build of this repo takes with nothing to build (queueing,
+          moving CAS state); added to the build time in the report
+        required: false
+        type: string
+        default: '0'
+      history_workflow:
+        description: >-
+          The caller's multirunner workflow file; build logs of its newest
+          successful runs refine the build times. Empty to skip.
+        required: false
+        type: string
+        default: ''
+      history_runs:
+        description: 'How many successful runs of history_workflow to read'
+        required: false
+        type: string
+        default: '3'
+      bst2_image:
+        description: 'Pinned bst2 container image reference'
+        required: false
+        type: string
+        default: 'registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2:64eb0b4930d57a92710822898fb73af6cc1ae35d'
+
+permissions:
+  contents: read
+
+jobs:
+  estimate:
+    name: estimate ${{ inputs.image_name }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    env:
+      IMAGE_NAME: ${{ inputs.image_name }}
+      BST_TARGET: ${{ inputs.bst_target }}
+      NUM_CHUNKS: ${{ inputs.num_chunks }}
+      CORE_SPLIT: ${{ inputs.core_split }}
+      EXTRA_CORE: ${{ inputs.extra_core_targets }}
+      OVERHEAD: ${{ inputs.overhead_minutes }}
+      HISTORY_WORKFLOW: ${{ inputs.history_workflow }}
+      HISTORY_RUNS: ${{ inputs.history_runs }}
+      BST2_IMAGE: ${{ inputs.bst2_image }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout bst-ci scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: tuna-os/bst-ci
+          ref: ${{ job.workflow_sha }}
+          path: .bst-ci
+          persist-credentials: false
+
+      # The multirunner planning job's source cache, read only: it holds the
+      # junction sources that `bst show` needs.
+      - name: Restore BuildStream sources
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ~/.cache/buildstream/sources
+          key: bst-sources-${{ inputs.image_name }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('elements/**/*.bst', 'project.conf', 'include/**', 'patches/**') }}-planning
+          restore-keys: |
+            bst-sources-${{ inputs.image_name }}-${{ runner.os }}-${{ runner.arch }}-
+
+      - run: podman pull "$BST2_IMAGE"
+
+      - name: Show the graph and what the caches have
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/buildstream" estimate
+          config=()
+          if [ -f buildstream-ci.conf ]; then config=(--config /src/buildstream-ci.conf); fi
+          bst() {
+            podman run --rm --privileged --device /dev/fuse \
+              --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
+              -v "$GITHUB_WORKSPACE:/src:rw" \
+              -v "$HOME/.cache/buildstream:/root/.cache/buildstream:rw" \
+              -w /src "$BST2_IMAGE" bst --no-interactive "${config[@]}" "$@"
+          }
+          format=$(python3 -I -c 'import sys; sys.path.insert(0, ".bst-ci/scripts"); import graph_plan; print(graph_plan.SHOW_FORMAT)')
+          bst show --deps all --order stage --format "$format" "$BST_TARGET" > estimate/show.txt
+          bst artifact show --deps all "$BST_TARGET" > estimate/artifacts.txt
+
+      - name: Read build logs of recent runs
+        if: inputs.history_workflow != ''
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          cp .bst-ci/data/build-times.json estimate/times.json
+          ids=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$HISTORY_WORKFLOW" \
+            --status success --limit "$HISTORY_RUNS" --json databaseId --jq '.[].databaseId')
+          for id in $ids; do
+            mkdir -p "$RUNNER_TEMP/logs/$id"
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" -p 'build-logs-*' -D "$RUNNER_TEMP/logs/$id" || true
+          done
+          python3 -I .bst-ci/scripts/estimate_build.py harvest --times estimate/times.json "$RUNNER_TEMP/logs"
+
+      - name: Estimate
+        id: estimate
+        run: |
+          set -euo pipefail
+          times=estimate/times.json
+          [ -f "$times" ] || times=.bst-ci/data/build-times.json
+          python3 -I .bst-ci/scripts/estimate_build.py estimate \
+            --show estimate/show.txt \
+            --artifacts estimate/artifacts.txt \
+            --times "$times" \
+            --num-chunks "$NUM_CHUNKS" \
+            --core-split "$CORE_SPLIT" \
+            --extra-core "$EXTRA_CORE" \
+            --target "$BST_TARGET" \
+            --overhead-minutes "$OVERHEAD" \
+            --title "$IMAGE_NAME ($BST_TARGET)" \
+            --json estimate/estimate.json \
+            --markdown estimate/estimate.md
+          cat estimate/estimate.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          marker="<!-- bst-ci-estimate:${IMAGE_NAME} -->"
+          {
+            echo "$marker"
+            cat estimate/estimate.md
+            echo
+            echo "<sub>For ${SHA:0:12}. Build time only comes from recorded builds; see tuna-os/bst-ci \`estimate-build.yml\`.</sub>"
+          } > estimate/comment.md
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+            --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@estimate/comment.md > /dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@estimate/comment.md > /dev/null
+          fi
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: build-estimate-${{ inputs.image_name }}
+          path: estimate/
+          retention-days: 30
+          if-no-files-found: ignore
