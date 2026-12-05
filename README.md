@@ -254,7 +254,7 @@ cases:
 
 Build time does not include the time that runners wait in the queue or the
 time to move CAS state between jobs. Set `overhead_minutes` to the run time
-of a build in which nothing needs building. An element without a recorded
+of a run that has no elements to build. An element without a recorded
 time counts as the median, and the report gives the number of such elements.
 
 `.github/workflows/estimate-build.yml` runs the estimate and adds the build
