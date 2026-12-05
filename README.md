@@ -285,7 +285,7 @@ To add the times from a run's `build-logs-*` artifacts to the shipped file:
 ```sh
 python3 scripts/estimate_build.py harvest --times data/build-times.json path/to/logs
 ```
-||||||| parent of 81390d0 (feat: follow-junctions workflow keeps callers on Dakota's junctions)
+
 ### Follow Dakota's junctions
 
 Two projects can junction freedesktop-sdk or gnome-build-meta with the same

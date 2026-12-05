@@ -65,7 +65,7 @@ estimate a build from `bst show`, `bst artifact show` and
 ci-build-matrix.py's split (`graph_plan.round_robin`). When the planner
 changes, change the estimate too, or the report describes a plan that no
 longer runs.
-||||||| parent of 81390d0 (feat: follow-junctions workflow keeps callers on Dakota's junctions)
+
 `scripts/follow_junctions.py` and `.github/workflows/follow-junctions.yml`
 keep a caller's junction refs and patch queues the same as
 projectbluefin/dakota's newest green `testing` build. Then junction elements
