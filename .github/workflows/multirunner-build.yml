@@ -484,6 +484,7 @@ jobs:
           python3 .bst-ci/scripts/cas_transport.py restore "$CORE_REF" "$HOME/.cache/buildstream"
 
       - name: Build Core
+        id: build
         env:
           BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf
         run: |
@@ -501,10 +502,18 @@ jobs:
             # opted in: a genuine build error keeps its non-zero exit code.
             if [ "$SOFT_CORE_BUDGET" = "true" ]; then rc=0; fi
           fi
+          # A core that built, pulled and fetched nothing holds the CAS it
+          # restored from core:latest, so pushing it again changes nothing.
+          # On Ohio that push took 12 minutes (run 47712101207). A build that
+          # ran out of budget leaves no summary and is still pushed.
+          if [ "$rc" -eq 0 ] && python3 .bst-ci/scripts/bst_summary.py unchanged logs/build-core.log; then
+            echo "::notice::core built, pulled and fetched nothing; its CAS on GHCR is already current, so it is not pushed again"
+            echo "cas_unchanged=true" >> "$GITHUB_OUTPUT"
+          fi
           exit $rc
 
       - name: Archive and Push Core CAS
-        if: always()
+        if: always() && steps.build.outputs.cas_unchanged != 'true'
         run: |
           set -euo pipefail
           # The client can exit before its container. Do not stop peer workspaces.

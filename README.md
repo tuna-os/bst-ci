@@ -231,6 +231,11 @@ a hosted runner. The core archive deletes each CAS file after tar adds it
 (`cas_transport.py archive --remove-files`), so the disk holds the CAS or its
 archive, not both. If the core archive fails, the job fails.
 
+If the core build processes no element (it builds, pulls and fetches nothing),
+the job does not archive or push the core CAS. The CAS is then the same as the
+one that the job restored from `core:latest`. `scripts/bst_summary.py` reads
+this from the Pipeline Summary in `logs/build-core.log`.
+
 A chunk archive failure does not fail the job.
 The chunk archive keeps 1 GiB of runner disk free.
 If less space is free, or if the archive fails, the job gives a warning and
