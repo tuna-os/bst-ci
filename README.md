@@ -107,6 +107,21 @@ value, the `planning` job fails. In tromso and brussels, the restore, archive
 and push took up to 56 minutes more than the build budget. To make chunks
 shorter, decrease `chunk_budget_minutes` and this value together.
 
+### Plan only what no remote cache has
+
+`plan_from_remotes` (default `false`) removes elements from the plan when a
+remote cache has them. The planning job runs `bst artifact show --deps all`
+with the caller's `buildstream-ci.conf`, so the remote caches in that file
+count. Without this input, the planner sees only an empty local cache. Thus
+it gives every element to core or to a chunk, and each job pulls those
+elements and archives them again.
+
+On Ohio, remote caches have 1,136 of 1,206 elements. With this input, core
+gets the other 70 and no chunk runs. The jobs pull the remote elements when
+they need them. A caller without `buildstream-ci.conf` gets the usual plan.
+The chunk names and cache keys change, so the chunk caches start again one
+time. Set the same input on `estimate-build.yml` to estimate this plan.
+
 ### Stop the run after a chunk fails
 
 `fail_fast` (default `false`) sets `fail-fast` on the chunk matrix. When one

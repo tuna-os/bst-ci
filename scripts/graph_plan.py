@@ -37,6 +37,21 @@ SHOW_FORMAT = (
 _RECORD = re.compile(re.escape(RECORD_START) + r"(.*?)" + re.escape(RECORD_END), re.S)
 
 
+# `bst artifact show --deps all` prints "<status> <element>" per element.
+# "available" means a remote has it; "cached" means the local cache has it.
+_ARTIFACT_LINE = re.compile(r"^\s*(available|not cached|cached|failed)\s+(\S+\.bst)\s*$")
+
+
+def read_availability(text: str) -> dict[str, bool]:
+    """`bst artifact show` lines → {element: available anywhere}."""
+    out = {}
+    for line in text.splitlines():
+        m = _ARTIFACT_LINE.match(line)
+        if m:
+            out[m.group(2)] = m.group(1) in ("available", "cached")
+    return out
+
+
 @dataclass
 class Element:
     name: str

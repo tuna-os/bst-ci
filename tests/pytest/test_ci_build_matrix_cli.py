@@ -133,3 +133,55 @@ def test_framed_output_writes_plan_report(tmp_path):
 def test_legacy_plan_file_writes_no_report(tmp_path):
     run_matrix(tmp_path, LEGACY, "target.bst", 2, 1)
     assert not (tmp_path / "plan-report.json").exists()
+
+
+def test_plan_availability_leaves_out_remote_artifacts(tmp_path):
+    (tmp_path / "artifacts.txt").write_text(
+        "available core/glibc.bst\n"
+        "not cached core/systemd.bst\n"
+        "available leaf/a.bst\n"
+        "failed leaf/b.bst\n"
+        "not cached target.bst\n"
+    )
+    plan_file = tmp_path / "build-plan.txt"
+    plan_file.write_text(
+        "core/glibc.bst||wait||key1\n"
+        "core/systemd.bst||wait||key2\n"
+        "leaf/a.bst||wait||key3\n"
+        "leaf/b.bst||wait||key4\n"
+        "leaf/c.bst||wait||key5\n"
+        "target.bst||wait||key6\n"
+    )
+    env = {"PLAN_AVAILABILITY": str(tmp_path / "artifacts.txt"), "PATH": "/usr/bin:/bin"}
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT_PATH), "target.bst", "2", "1"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+    )
+    data = json.loads(result.stdout)
+    # glibc and leaf/a are on a remote; a failed artifact and one that the
+    # output does not list (leaf/c) stay in the plan.
+    assert data["core"] == "core/systemd.bst"
+    planned = " ".join(data["matrix"].values()).split()
+    assert sorted(planned) == ["leaf/b.bst", "leaf/c.bst"]
+    assert "Left out 2 elements" in result.stderr
+
+
+def test_missing_plan_availability_file_plans_everything(tmp_path):
+    plan_file = tmp_path / "build-plan.txt"
+    plan_file.write_text("core/glibc.bst||wait||key1\nleaf/a.bst||wait||key2\n")
+    env = {"PLAN_AVAILABILITY": str(tmp_path / "missing.txt"), "PATH": "/usr/bin:/bin"}
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT_PATH), "target.bst", "2", "1"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+    )
+    data = json.loads(result.stdout)
+    assert data["core"] == "core/glibc.bst"
+    assert "not found" in result.stderr

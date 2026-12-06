@@ -4,6 +4,11 @@
 Runs `bst show` to discover uncached elements, splits them into a core set
 and N parallel chunks, and computes a composite cache key for each chunk.
 
+If PLAN_AVAILABILITY names a file of `bst artifact show --deps all` output
+(run with the caller's CI config, so the remote caches count), elements that
+a remote already has are left out too: no job is planned for them, and the
+jobs that need them pull them (bst-ci#152, step 3).
+
 It also writes plan-report.json and plan-report.md: a comparison with the
 dependency-aware single-owner plan in graph_plan.py (bst-ci#142). The report
 does not change the matrix.
@@ -92,6 +97,17 @@ def elements_from_output(raw: str) -> list[dict]:
             print(f"Skipping malformed line: {line}", file=sys.stderr)
 
     return elements
+
+
+def drop_available(elements: list[dict], availability_text: str) -> list[dict]:
+    """Leave out elements that `bst artifact show` reports on a remote.
+
+    An element that a remote has is pulled by whichever job needs it, so
+    planning it into core or a chunk only makes that job pull it and archive
+    it again. Elements missing from the output stay in the plan.
+    """
+    status = graph_plan.read_availability(availability_text)
+    return [e for e in elements if not status.get(e["name"], False)]
 
 
 def get_build_plan(target: str, arch: str | None = None, plan_file: str | None = None) -> list[dict]:
@@ -205,6 +221,18 @@ def main():
     plan_file = os.path.join(os.getcwd(), "build-plan.txt")
     raw = read_plan_output(target, arch=arch, plan_file=plan_file)
     elements = elements_from_output(raw)
+    availability = os.environ.get("PLAN_AVAILABILITY")
+    if availability:
+        if os.path.exists(availability):
+            with open(availability) as f:
+                kept = drop_available(elements, f.read())
+            print(
+                f"Left out {len(elements) - len(kept)} elements that a remote cache has",
+                file=sys.stderr,
+            )
+            elements = kept
+        else:
+            print(f"PLAN_AVAILABILITY file {availability} not found; planning without it", file=sys.stderr)
     print(f"Found {len(elements)} elements to build", file=sys.stderr)
 
     if not elements:

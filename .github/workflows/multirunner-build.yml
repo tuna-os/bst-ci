@@ -150,6 +150,20 @@ on:
         required: false
         type: boolean
         default: false
+      plan_from_remotes:
+        description: >-
+          Plan only the elements that no remote cache has. The planning job
+          runs `bst artifact show --deps all` with the caller's
+          buildstream-ci.conf, so the remote caches it lists count, and
+          leaves out every element a remote already has. Those were dealt to
+          core and the chunks only to be pulled and archived again (Ohio: 70
+          of 1,206 elements had no remote copy, bst-ci#152). The jobs still
+          pull what they need. With few elements left, core takes them all
+          and no chunk runs. Needs buildstream-ci.conf in the caller's root;
+          without it the plan is the same as before.
+        required: false
+        type: boolean
+        default: false
       runner_label:
         description: >-
           runs-on label for the planning/core/chunk jobs on x86_64. Defaults to
@@ -303,15 +317,39 @@ jobs:
         id: matrix
         env:
           BST_FLAGS: --no-interactive
+          PLAN_FROM_REMOTES: ${{ inputs.plan_from_remotes }}
         run: |
           mkdir -p "$HOME/.cache/buildstream" logs
 
-          podman run --rm --privileged --device /dev/fuse \
-            --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
-            -v "${{ github.workspace }}:/src:rw" \
-            -v "$HOME/.cache/buildstream:/root/.cache/buildstream:rw" \
-            -w /src \
-            "$BST2_IMAGE" \
+          bst2() {
+            podman run --rm --privileged --device /dev/fuse \
+              --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
+              -v "${{ github.workspace }}:/src:rw" \
+              -v "$HOME/.cache/buildstream:/root/.cache/buildstream:rw" \
+              -w /src "$@"
+          }
+
+          # plan_from_remotes: ask the caller's remote caches what they have,
+          # and plan only the rest (bst-ci#152, step 3). A failed query plans
+          # everything, as before.
+          avail=()
+          if [ "$PLAN_FROM_REMOTES" = true ]; then
+            if [ -f buildstream-ci.conf ]; then
+              arch_opt=()
+              if [ -n "${BST_ARCH:-}" ]; then arch_opt=(-o arch "$BST_ARCH"); fi
+              if bst2 "$BST2_IMAGE" bst --no-interactive --config /src/buildstream-ci.conf \
+                   "${arch_opt[@]}" artifact show --deps all "$BST_TARGET" > plan-artifacts.txt; then
+                avail=(-e PLAN_AVAILABILITY=/src/plan-artifacts.txt)
+                echo "Remote caches have $(grep -cE '^\s*available ' plan-artifacts.txt || true) elements"
+              else
+                echo "::warning::bst artifact show failed; planning every element"
+              fi
+            else
+              echo "::warning::plan_from_remotes needs buildstream-ci.conf; planning every element"
+            fi
+          fi
+
+          bst2 "${avail[@]}" "$BST2_IMAGE" \
             python3 /src/.bst-ci/scripts/ci-build-matrix.py "$BST_TARGET" \
               "$NUM_CHUNKS" "$CORE_SPLIT" > matrix.json
 
