@@ -221,7 +221,9 @@ Archive pipelines use `pipefail`: a failed tar operation must not publish
 a truncated archive as an exact-key hit.
 
 These changes reduce disk pressure but do not guarantee that a large CAS fits
-a hosted runner. If the core archive fails, the job fails.
+a hosted runner. The core archive deletes each CAS file after tar adds it
+(`cas_transport.py archive --remove-files`), so the disk holds the CAS or its
+archive, not both. If the core archive fails, the job fails.
 
 A chunk archive failure does not fail the job.
 The chunk archive keeps 1 GiB of runner disk free.

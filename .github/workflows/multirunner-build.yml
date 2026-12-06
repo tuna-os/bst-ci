@@ -520,11 +520,14 @@ jobs:
           done
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:latest"
-          podman run --rm \
-            -v "$HOME/.cache/buildstream:/input:ro" \
-            -v "${{ github.workspace }}:/output:rw" \
-            "$BST2_IMAGE" \
-            bash -o pipefail -c "tar -cf - -C /input --exclude './sources' --exclude './logs' --exclude '*.sock' --exclude './cas/staging' --exclude './cas/tmp' . | zstd -T0 > /output/cas-core.tar.zst"
+          # --remove-files: tar deletes each CAS file once it is in the
+          # archive, so the disk never holds the CAS and its archive in full.
+          # The job does not read the CAS after this step. Tromso run
+          # 47653218908 built core for 5 hours and then filled the disk here.
+          df -h --output=avail "${{ github.workspace }}"
+          python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
+            "$HOME/.cache/buildstream" "${{ github.workspace }}" cas-core.tar.zst --remove-files
+          ls -l cas-core.tar.zst
           oras push "$CORE_REF" cas-core.tar.zst:application/vnd.buildstream.cas.tar.zst
 
       - name: Save BuildStream sources after checkpoint

@@ -426,6 +426,53 @@ def test_archive_round_trips_through_restore(stubs, registry, tmp_path):
     assert files_under(tmp_path / "dest") == KEPT
 
 
+def test_archive_with_remove_files_frees_the_archived_files(stubs, registry, tmp_path):
+    cache = tmp_path / "cache"
+    make_cache(cache)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    result = stubs.run("archive", "bst2:pin", cache, out, "cas.tar.zst", "--remove-files")
+
+    # tar cannot remove the directories that still hold excluded paths; that
+    # alone does not fail the archive.
+    assert result.returncode == 0, result.stderr
+    run = next(c for c in stubs.calls("podman") if c[1] == "run")
+    assert f"{cache}:/input:rw" in run
+    assert files_under(cache) == [
+        "cas/staging/partial",
+        "cas/tmp/partial",
+        "casd.sock",
+        "logs/build.log",
+        "sources/git/repo",
+    ]
+    assert not list(out.glob(".*"))
+    registry.publish(stubs, (out / "cas.tar.zst").read_bytes())
+    assert stubs.run("restore", registry.ref, tmp_path / "dest").returncode == 0
+    assert files_under(tmp_path / "dest") == KEPT
+
+
+def test_archive_with_remove_files_still_fails_on_other_tar_errors(stubs, tmp_path):
+    cache = tmp_path / "cache"
+    make_cache(cache)
+    out = tmp_path / "out"
+    out.mkdir()
+    # A tar that cannot read a file: exit 2, and not only rmdir errors.
+    tar = tmp_path / "bin" / "tar"
+    tar.write_text(
+        "#!/bin/sh\n"
+        "echo 'tar: ./cas/objects/ab/cd: Cannot open: Input/output error' >&2\n"
+        "echo 'tar: Exiting with failure status due to previous errors' >&2\n"
+        "exit 2\n"
+    )
+    tar.chmod(0o755)
+
+    result = stubs.run("archive", "bst2:pin", cache, out, "cas.tar.zst", "--remove-files")
+
+    assert result.returncode != 0
+    assert not (out / "cas.tar.zst").exists()
+
+
 def test_archive_failure_without_reserve_is_an_error(stubs, tmp_path):
     stubs.config = {"run_rc": 2}
     (tmp_path / "cas.tar.zst").write_text("partial")
