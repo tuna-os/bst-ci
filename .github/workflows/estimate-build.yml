@@ -58,6 +58,11 @@ on:
         required: false
         type: string
         default: ''
+      plan_from_remotes:
+        description: 'plan_from_remotes the build uses: the plan leaves out what a remote has'
+        required: false
+        type: boolean
+        default: false
       overhead_minutes:
         description: >-
           Minutes a build of this repo takes with nothing to build (queueing,
@@ -163,10 +168,14 @@ jobs:
 
       - name: Estimate
         id: estimate
+        env:
+          PLAN_FROM_REMOTES: ${{ inputs.plan_from_remotes }}
         run: |
           set -euo pipefail
           times=estimate/times.json
           [ -f "$times" ] || times=.bst-ci/data/build-times.json
+          remotes=()
+          if [ "$PLAN_FROM_REMOTES" = true ]; then remotes=(--plan-from-remotes); fi
           python3 -I .bst-ci/scripts/estimate_build.py estimate \
             --show estimate/show.txt \
             --artifacts estimate/artifacts.txt \
@@ -176,6 +185,7 @@ jobs:
             --extra-core "$EXTRA_CORE" \
             --target "$BST_TARGET" \
             --overhead-minutes "$OVERHEAD" \
+            "${remotes[@]}" \
             --title "$IMAGE_NAME ($BST_TARGET)" \
             --json estimate/estimate.json \
             --markdown estimate/estimate.md

@@ -65,6 +65,10 @@ estimate a build from `bst show`, `bst artifact show` and
 ci-build-matrix.py's split (`graph_plan.round_robin`). When the planner
 changes, change the estimate too, or the report describes a plan that no
 longer runs.
+`plan_from_remotes` is one such change: ci-build-matrix.py leaves out what
+`bst artifact show` reports on a remote (`PLAN_AVAILABILITY`), and
+`estimate_build.py --plan-from-remotes` models the same plan. Both read that
+output with `graph_plan.read_availability`.
 
 `scripts/follow_junctions.py` and `.github/workflows/follow-junctions.yml`
 keep a caller's junction refs and patch queues the same as

@@ -35,7 +35,6 @@ from __future__ import annotations
 import argparse
 import heapq
 import json
-import re
 import statistics
 import sys
 from dataclasses import dataclass
@@ -47,20 +46,10 @@ import graph_plan  # noqa: E402
 import run_metrics  # noqa: E402
 
 KEEP_OBSERVATIONS = 9
-_ARTIFACT_LINE = re.compile(r"^\s*(available|not cached|cached|failed)\s+(\S+\.bst)\s*$")
-
-
 # ── inputs ─────────────────────────────────────────────────────────────
 
-
-def read_availability(text: str) -> dict[str, bool]:
-    """`bst artifact show` lines → {element: available anywhere}."""
-    out = {}
-    for line in text.splitlines():
-        m = _ARTIFACT_LINE.match(line)
-        if m:
-            out[m.group(2)] = m.group(1) in ("available", "cached")
-    return out
+# Shared with ci-build-matrix.py, which plans from the same output.
+read_availability = graph_plan.read_availability
 
 
 def load_times(path: Path | None) -> dict[str, list[int]]:
@@ -233,6 +222,7 @@ def estimate(
     extra_core: list[str] | None = None,
     final_target: str | None = None,
     overhead: float = 0.0,
+    plan_from_remotes: bool = False,
 ) -> Estimate:
     known, default = minutes_per_element(times)
     # What has to be built: neither in the local cache nor on a remote.
@@ -249,7 +239,14 @@ def estimate(
     # targets) to core, the rest round-robin to the chunks, the target to the
     # final job. Each job then builds whatever its targets need that no
     # remote has; a chunk with nothing to build is skipped.
-    order = [e.name for e in elements if not e.cached and e.name != final_target]
+    # With plan_from_remotes the planner leaves out what a remote has too.
+    order = [
+        e.name
+        for e in elements
+        if not e.cached
+        and e.name != final_target
+        and not (plan_from_remotes and e.name in available)
+    ]
     core_targets, chunk_targets = graph_plan.round_robin(order, core_split, num_chunks)
     closures = graph_plan.uncached_closures(elements)
 
@@ -350,6 +347,11 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--extra-core", default="", help="whitespace-separated extra core targets")
     e.add_argument("--target", default=None, help="final target, built by the final job")
     e.add_argument("--overhead-minutes", type=float, default=0.0)
+    e.add_argument(
+        "--plan-from-remotes",
+        action="store_true",
+        help="model a planner that leaves out elements a remote has (plan_from_remotes)",
+    )
     e.add_argument("--title", default="")
     e.add_argument("--json", type=Path, help="also write the estimate as JSON")
     e.add_argument("--markdown", type=Path, help="also write the report here")
@@ -386,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
         args.extra_core.split(),
         args.target,
         args.overhead_minutes,
+        args.plan_from_remotes,
     )
     report = markdown(est, args.title or (args.target or ""), len(elements))
     if args.markdown:

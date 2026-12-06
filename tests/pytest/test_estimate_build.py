@@ -80,6 +80,20 @@ def test_remote_cache_removes_work_but_not_the_plan(elements):
     assert est.final == pytest.approx(1)
 
 
+def test_plan_from_remotes_puts_the_real_work_in_core(elements):
+    # Planning from the remotes leaves out what they have, so the one element
+    # left (app2) goes to core and no chunk runs.
+    available = {"base.bst", "lib.bst", "tool.bst", "app1.bst"}
+    est = eb.estimate(
+        elements, available, TIMES, num_chunks=2, core_split=1,
+        final_target="image.bst", plan_from_remotes=True,
+    )
+    assert est.to_build == 2
+    assert est.core == pytest.approx(40)
+    assert est.chunks == []
+    assert est.final == pytest.approx(1)
+
+
 def test_waves_schedule_respects_dependencies_and_runners(elements):
     one = eb.estimate(elements, set(), TIMES, num_chunks=1, core_split=0, final_target="image.bst")
     many = eb.estimate(elements, set(), TIMES, num_chunks=4, core_split=0, final_target="image.bst")
