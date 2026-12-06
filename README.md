@@ -110,7 +110,7 @@ shorter, decrease `chunk_budget_minutes` and this value together.
 ### Plan only what no remote cache has
 
 `plan_from_remotes` (default `false`) removes elements from the plan when a
-remote cache has them. The planning job runs `bst artifact show --deps all`
+remote cache has them. The `planning` job runs `bst artifact show --deps all`
 with the caller's `buildstream-ci.conf`, so the remote caches in that file
 count. Without this input, the planner sees only an empty local cache. Thus
 it gives every element to core or to a chunk, and each job pulls those
