@@ -285,7 +285,8 @@ def estimate(
         for e in elements
     ]
     so = graph_plan.plan_graph(
-        remote, max(1, num_chunks), exclude={final_target} if final_target else set(), cost=cost
+        remote, max(1, num_chunks), exclude={final_target} if final_target else set(),
+        cost=cost, peel=True,
     )
     so_core = closure(so.core + list(extra_core or []))
     so_chunks = [w for w in (closure(j) - so_core for j in so.jobs) if w]

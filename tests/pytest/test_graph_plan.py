@@ -116,3 +116,44 @@ class TestDuplicateFactor:
         els = graph(record("big.bst"), record("a.bst", build=["big.bst"]), record("b.bst", build=["big.bst"]))
         f = g.duplicate_factor(els, [], [["a.bst"], ["b.bst"]], cost={"big.bst": 100})
         assert f == (200 + 2) / 102
+
+
+def _peel_graph():
+    # base <- a1..a4 (each 10 min) <- agg (1 min, needs all four) ; tool alone
+    recs = [
+        "@@BSTCI@@base.bst||buildable||kb||[]||[]@@END@@",
+    ]
+    for i in range(1, 5):
+        recs.append(f"@@BSTCI@@a{i}.bst||buildable||k{i}||\n- base.bst||[]@@END@@")
+    recs.append(
+        "@@BSTCI@@agg.bst||buildable||kg||" + "".join(f"\n- a{i}.bst" for i in range(1, 5)) + "||[]@@END@@"
+    )
+    recs.append("@@BSTCI@@tool.bst||buildable||kt||[]||[]@@END@@")
+    return g.parse_show("\n".join(recs))
+
+
+PEEL_COST = {
+    "base.bst": 1, "a1.bst": 10, "a2.bst": 10, "a3.bst": 10, "a4.bst": 10, "agg.bst": 1, "tool.bst": 1,
+}
+
+
+def test_without_peel_an_aggregate_sink_takes_one_job():
+    plan = g.plan_graph(_peel_graph(), 4, cost=PEEL_COST)
+    assert plan.peeled == []
+    assert sorted(len(j) for j in plan.jobs) == [1, 6]
+
+
+def test_peel_leaves_the_aggregate_out_and_spreads_its_deps():
+    plan = g.plan_graph(_peel_graph(), 4, cost=PEEL_COST, peel=True)
+    assert plan.peeled == ["agg.bst"]
+    assert plan.core == ["base.bst"]
+    jobs = [set(j) for j in plan.jobs]
+    for name in ("a1.bst", "a2.bst", "a3.bst", "a4.bst", "tool.bst"):
+        assert sum(name in j for j in jobs) == 1
+    assert max(sum(PEEL_COST[n] for n in j) for j in jobs) <= 20
+
+
+def test_peel_keeps_an_expensive_sink():
+    cost = dict(PEEL_COST, **{"agg.bst": 30})
+    plan = g.plan_graph(_peel_graph(), 4, cost=cost, peel=True)
+    assert plan.peeled == []

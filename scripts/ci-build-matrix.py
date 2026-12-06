@@ -200,6 +200,9 @@ def single_owner_split(
 ) -> tuple[list[str], list[list[str]]] | None:
     """Core and chunk element names from graph_plan.plan_graph.
 
+    Aggregate sinks that need most of the graph are peeled off (left to the
+    final job), so their dependencies spread over the chunks.
+
     Elements that a remote has (availability_text, `bst artifact show`
     output) count as cached, as the round-robin path leaves them out. Returns
     None when the output carries no dependency data, so the caller falls back
@@ -213,7 +216,11 @@ def single_owner_split(
         for e in graph:
             if status.get(e.name, False):
                 e.state = "cached"
-    plan = graph_plan.plan_graph(graph, max(1, num_chunks), exclude={target}, cost=costs)
+    plan = graph_plan.plan_graph(
+        graph, max(1, num_chunks), exclude={target}, cost=costs, peel=True
+    )
+    if plan.peeled:
+        print(f"single_owner: final job builds {' '.join(plan.peeled)}", file=sys.stderr)
     return plan.core, plan.jobs
 
 
@@ -365,6 +372,9 @@ def main():
 def write_report(raw: str, target: str, num_chunks: int, core_split: int) -> None:
     """Write plan-report.json and plan-report.md; never fail the plan."""
     try:
+        # The planner's input, so a plan can be replayed offline.
+        with open("plan-show.txt", "w") as f:
+            f.write(raw)
         report = plan_report(raw, target, num_chunks, core_split)
         if report is None:
             return

@@ -398,7 +398,12 @@ jobs:
         if: always()
         with:
           name: plan-report-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}
-          path: plan-report.json
+          # plan-show.txt and plan-artifacts.txt are the planner's input, so
+          # a plan can be replayed offline with ci-build-matrix.py.
+          path: |
+            plan-report.json
+            plan-show.txt
+            plan-artifacts.txt
           retention-days: 30
           if-no-files-found: ignore
 
