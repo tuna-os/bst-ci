@@ -15,6 +15,7 @@ Usage:
     cas_transport.py snapshot <cache_dir> <list_file>
     cas_transport.py archive <bst2_image> <cache_dir> <output_dir> <file>
                              [--reserve-bytes N] [--base-list FILE]
+                             [--remove-files]
     cas_transport.py push <ref> <file> [--best-effort]
 
 Exit codes: 0 on success. `exists` exits 1 when the reference has no
@@ -356,7 +357,9 @@ def delta_members(cache_dir, base):
             yield "./" + rel
 
 
-def archive(bst2_image, cache_dir, output_dir, filename, reserve_bytes=None, base_list=None):
+def archive(
+    bst2_image, cache_dir, output_dir, filename, reserve_bytes=None, base_list=None, remove_files=False
+):
     """Write `cache_dir` as `output_dir/filename` inside the bst2 container.
 
     The archive runs in the container because the CAS is written by its
@@ -365,6 +368,12 @@ def archive(bst2_image, cache_dir, output_dir, filename, reserve_bytes=None, bas
     With `base_list` (a `snapshot` file), CAS objects named there are left
     out. The result is still a plain CAS tarball that `restore` reads; it
     only needs the base restored first to be complete.
+
+    With `remove_files`, tar deletes each file from `cache_dir` once it is in
+    the archive, so the disk holds the CAS or its archive, not both. Use it
+    only when the job does not read the CAS again. tar cannot remove the
+    directories that keep excluded paths, and reports that as an error; those
+    errors alone do not fail the archive.
     """
     excludes = " ".join(f"--exclude '{pattern}'" for pattern in EXCLUDES)
     members = None
@@ -398,14 +407,19 @@ def archive(bst2_image, cache_dir, output_dir, filename, reserve_bytes=None, bas
         # head -c stops the archive before it eats the reserve; zstd then gets
         # SIGPIPE and the pipeline fails into the warning below.
         limit = f" | head -c {avail - reserve_bytes}"
-    command = f"tar -cf - -C /input {excludes} . | zstd -T0{limit} > /output/{filename}"
+    remove = ""
+    errors = None
+    if remove_files:
+        errors = Path(output_dir, f".{filename}.tar-errors")
+        remove = f" --remove-files 2>/output/{errors.name}"
+    command = f"tar -cf - -C /input {excludes} .{remove} | zstd -T0{limit} > /output/{filename}"
     result = subprocess.run(
         [
             "podman",
             "run",
             "--rm",
             "-v",
-            f"{cache_dir}:/input:ro",
+            f"{cache_dir}:/input:{'rw' if remove_files else 'ro'}",
             "-v",
             f"{output_dir}:/output:rw",
             bst2_image,
@@ -419,11 +433,22 @@ def archive(bst2_image, cache_dir, output_dir, filename, reserve_bytes=None, bas
     )
     if members is not None:
         members.unlink(missing_ok=True)
-    if result.returncode == 0:
+    returncode = result.returncode
+    if errors is not None:
+        lines = errors.read_text(errors="replace").splitlines() if errors.exists() else []
+        errors.unlink(missing_ok=True)
+        for line in lines:
+            print(line, file=sys.stderr, flush=True)
+        # GNU tar exits 2 when it cannot rmdir a directory that still holds
+        # an excluded path. The archive itself is complete.
+        harmless = ("Cannot rmdir", "Exiting with failure status due to previous errors")
+        if returncode == 2 and lines and all(any(h in line for h in harmless) for line in lines):
+            returncode = 0
+    if returncode == 0:
         return True
     Path(output_dir, filename).unlink(missing_ok=True)
     if reserve_bytes is None:
-        raise SystemExit(f"CAS archive {filename} failed (exit {result.returncode})")
+        raise SystemExit(f"CAS archive {filename} failed (exit {returncode})")
     warn("CAS archive failed; skipping the cache push — the next run rebuilds this stage")
     return False
 
@@ -486,6 +511,7 @@ def main(argv=None):
     p.add_argument("file")
     p.add_argument("--reserve-bytes", type=int)
     p.add_argument("--base-list")
+    p.add_argument("--remove-files", action="store_true")
 
     p = sub.add_parser("push")
     p.add_argument("ref")
@@ -506,7 +532,13 @@ def main(argv=None):
         stop_builders(args.bst2_image, args.workspace)
     elif args.command == "archive":
         ok = archive(
-            args.bst2_image, args.cache_dir, args.output_dir, args.file, args.reserve_bytes, args.base_list
+            args.bst2_image,
+            args.cache_dir,
+            args.output_dir,
+            args.file,
+            args.reserve_bytes,
+            args.base_list,
+            args.remove_files,
         )
         return 0 if ok else 1
     elif args.command == "push":
