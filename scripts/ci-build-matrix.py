@@ -9,9 +9,14 @@ If PLAN_AVAILABILITY names a file of `bst artifact show --deps all` output
 a remote already has are left out too: no job is planned for them, and the
 jobs that need them pull them (bst-ci#152, step 3).
 
-It also writes plan-report.json and plan-report.md: a comparison with the
-dependency-aware single-owner plan in graph_plan.py (bst-ci#142). The report
-does not change the matrix.
+With PLAN_STRATEGY=single_owner the matrix comes from the dependency-aware
+single-owner plan in graph_plan.py instead of the round-robin split: elements
+that two or more chunks need go to core, and every other element to the one
+chunk that needs it. PLAN_TIMES may name a build-times.json (data/ in this
+repo) to balance the chunks by minutes rather than by element count.
+
+It also writes plan-report.json and plan-report.md: a comparison of the
+round-robin and single-owner plans (bst-ci#142).
 
 Usage:
     python3 scripts/ci-build-matrix.py <target> <num_chunks> [core_split]
@@ -164,6 +169,54 @@ def report_markdown(report: dict) -> str:
     ])
 
 
+def load_costs(path: str | None) -> dict[str, float]:
+    """Build minutes per element from a build-times.json, median of each list.
+
+    Elements with no observation are left out; graph_plan counts them as 1.
+    A missing or unreadable file gives no costs, so the plan balances by count.
+    """
+    if not path or not os.path.exists(path):
+        return {}
+    try:
+        with open(path) as f:
+            seconds = json.load(f).get("seconds", {})
+    except (OSError, ValueError) as exc:
+        print(f"PLAN_TIMES {path} unreadable ({exc!r}); balancing by count", file=sys.stderr)
+        return {}
+    costs = {}
+    for name, values in seconds.items():
+        values = sorted(int(v) for v in values if isinstance(v, (int, float)))
+        if values:
+            costs[name] = max(values[len(values) // 2] / 60, 0.1)
+    return costs
+
+
+def single_owner_split(
+    raw: str,
+    target: str,
+    num_chunks: int,
+    availability_text: str | None = None,
+    costs: dict[str, float] | None = None,
+) -> tuple[list[str], list[list[str]]] | None:
+    """Core and chunk element names from graph_plan.plan_graph.
+
+    Elements that a remote has (availability_text, `bst artifact show`
+    output) count as cached, as the round-robin path leaves them out. Returns
+    None when the output carries no dependency data, so the caller falls back
+    to round-robin.
+    """
+    graph = graph_plan.parse_show(raw)
+    if not graph:
+        return None
+    if availability_text:
+        status = graph_plan.read_availability(availability_text)
+        for e in graph:
+            if status.get(e.name, False):
+                e.state = "cached"
+    plan = graph_plan.plan_graph(graph, max(1, num_chunks), exclude={target}, cost=costs)
+    return plan.core, plan.jobs
+
+
 def chunk_list(data: list, num_chunks: int) -> list[list]:
     """Split data into N chunks using round-robin distribution."""
     return [data[i::num_chunks] for i in range(num_chunks)]
@@ -222,10 +275,12 @@ def main():
     raw = read_plan_output(target, arch=arch, plan_file=plan_file)
     elements = elements_from_output(raw)
     availability = os.environ.get("PLAN_AVAILABILITY")
+    availability_text = None
     if availability:
         if os.path.exists(availability):
             with open(availability) as f:
-                kept = drop_available(elements, f.read())
+                availability_text = f.read()
+            kept = drop_available(elements, availability_text)
             print(
                 f"Left out {len(elements) - len(kept)} elements that a remote cache has",
                 file=sys.stderr,
@@ -246,24 +301,43 @@ def main():
         print(json.dumps(result))
         return
 
-    # Split into core (first N elements, which are foundational deps)
-    # and leaves (everything else, parallelised across chunks)
-    core_elements = elements[:core_split]
-    leaf_elements = elements[core_split:]
+    split = None
+    if os.environ.get("PLAN_STRATEGY", "round_robin") == "single_owner":
+        split = single_owner_split(
+            raw, target, num_chunks, availability_text, load_costs(os.environ.get("PLAN_TIMES"))
+        )
+        if split is None:
+            print("single_owner needs bst show dependency data; using round-robin", file=sys.stderr)
 
-    # Exclude the final target from chunks — it is built exclusively in
-    # build_final so that the chunk jobs never need to archive a huge CAS
-    # containing the full disk image artifact.
-    leaf_elements_for_chunks = [e for e in leaf_elements if e["name"] != target]
+    if split is not None:
+        by_name = {e["name"]: e for e in elements}
+        core_names, job_names = split
+        core_elements = [by_name[n] for n in core_names if n in by_name]
+        chunks = [[by_name[n] for n in job if n in by_name] for job in job_names]
+        chunks = [c for c in chunks if c]
+        print(
+            f"single_owner plan: core {len(core_elements)}, chunks {[len(c) for c in chunks]}",
+            file=sys.stderr,
+        )
+    else:
+        # Split into core (first N elements, which are foundational deps)
+        # and leaves (everything else, parallelised across chunks)
+        core_elements = elements[:core_split]
+        leaf_elements = elements[core_split:]
+
+        # Exclude the final target from chunks — it is built exclusively in
+        # build_final so that the chunk jobs never need to archive a huge CAS
+        # containing the full disk image artifact.
+        leaf_elements_for_chunks = [e for e in leaf_elements if e["name"] != target]
+
+        # Split leaves into chunks
+        if leaf_elements_for_chunks and num_chunks > 0:
+            chunks = chunk_list(leaf_elements_for_chunks, min(num_chunks, len(leaf_elements_for_chunks)))
+        else:
+            chunks = []
 
     # Core targets as a space-separated string
     core_targets = " ".join(e["name"] for e in core_elements)
-
-    # Split leaves into chunks
-    if leaf_elements_for_chunks and num_chunks > 0:
-        chunks = chunk_list(leaf_elements_for_chunks, min(num_chunks, len(leaf_elements_for_chunks)))
-    else:
-        chunks = []
 
     # Build the matrix
     matrix = {}

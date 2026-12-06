@@ -37,7 +37,7 @@ import heapq
 import json
 import statistics
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -107,10 +107,17 @@ class Estimate:
     runners: int
     overhead: float
     heaviest: list[tuple[str, float]]
+    so_core: float = 0.0
+    so_chunks: list[float] = field(default_factory=list)
+    so_final: float = 0.0
 
     @property
     def round_robin_wall(self) -> float:
         return self.core + (max(self.chunks) if self.chunks else 0.0) + self.final
+
+    @property
+    def single_owner_wall(self) -> float:
+        return self.so_core + (max(self.so_chunks) if self.so_chunks else 0.0) + self.so_final
 
     def as_dict(self) -> dict:
         return {
@@ -125,6 +132,12 @@ class Estimate:
                 "final_minutes": round(self.final, 1),
                 "wall_minutes": round(self.round_robin_wall, 1),
                 "build_minutes_total": round(self.duplicate_builds, 1),
+            },
+            "single_owner": {
+                "core_minutes": round(self.so_core, 1),
+                "chunk_minutes": [round(c, 1) for c in self.so_chunks],
+                "final_minutes": round(self.so_final, 1),
+                "wall_minutes": round(self.single_owner_wall, 1),
             },
             "waves": {"runners": self.runners, "wall_minutes": round(self.waves_wall, 1)},
             "overhead_minutes": self.overhead,
@@ -264,6 +277,20 @@ def estimate(
     def weight(names: set[str]) -> float:
         return sum(cost[n] for n in names)
 
+    # The single_owner plan (plan_strategy), as ci-build-matrix.py makes it
+    # from the same graph: what a remote has counts as cached, shared
+    # elements go to core, the rest to the one chunk that needs them.
+    remote = [
+        graph_plan.Element(e.name, "cached" if e.name in available else e.state, e.key, e.deps)
+        for e in elements
+    ]
+    so = graph_plan.plan_graph(
+        remote, max(1, num_chunks), exclude={final_target} if final_target else set(), cost=cost
+    )
+    so_core = closure(so.core + list(extra_core or []))
+    so_chunks = [w for w in (closure(j) - so_core for j in so.jobs) if w]
+    so_covered = so_core.union(*so_chunks) if so_chunks else set(so_core)
+
     return Estimate(
         to_build=len(deps),
         unknown=unknown,
@@ -278,6 +305,9 @@ def estimate(
         runners=max(1, num_chunks),
         overhead=overhead,
         heaviest=sorted(((n, cost[n]) for n in deps), key=lambda x: -x[1])[:10],
+        so_core=weight(so_core),
+        so_chunks=[weight(c) for c in so_chunks],
+        so_final=weight(set(deps) - so_covered),
     )
 
 
@@ -305,6 +335,8 @@ def markdown(est: Estimate, title: str, total: int) -> str:
         "|---|---|---|",
         f"| Current: core, {len(est.chunks)} chunks with work, final | {_hm(est.round_robin_wall)} "
         f"| {_hm(est.round_robin_wall + oh)} |",
+        f"| plan_strategy single_owner: core, {len(est.so_chunks)} chunks, final "
+        f"| {_hm(est.single_owner_wall)} | {_hm(est.single_owner_wall + oh)} |",
         f"| Per-element cache, {est.runners} runners in dependency order | {_hm(est.waves_wall)} "
         f"| {_hm(est.waves_wall + oh)} |",
         f"| Lower bound: longest dependency chain | {_hm(est.critical_path)} "
