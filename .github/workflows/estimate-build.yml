@@ -150,7 +150,13 @@ jobs:
           }
           format=$(python3 -I -c 'import sys; sys.path.insert(0, ".bst-ci/scripts"); import graph_plan; print(graph_plan.SHOW_FORMAT)')
           bst show --deps all --order stage --format "$format" "$BST_TARGET" > estimate/show.txt
-          bst artifact show --deps all "$BST_TARGET" > estimate/artifacts.txt
+          # Same as `bst artifact show`, with the remote checks run 16 at a time.
+          podman run --rm --privileged --device /dev/fuse \
+            --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
+            -v "$GITHUB_WORKSPACE:/src:rw" \
+            -v "$HOME/.cache/buildstream:/root/.cache/buildstream:rw" \
+            -w /src "$BST2_IMAGE" python3 /src/.bst-ci/scripts/bst_parallel_query.py \
+            --no-interactive "${config[@]}" artifact show --deps all "$BST_TARGET" > estimate/artifacts.txt
 
       - name: Read build logs of recent runs
         if: inputs.history_workflow != ''

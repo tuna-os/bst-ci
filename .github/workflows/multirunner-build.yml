@@ -353,7 +353,11 @@ jobs:
             if [ -f buildstream-ci.conf ]; then
               arch_opt=()
               if [ -n "${BST_ARCH:-}" ]; then arch_opt=(-o arch "$BST_ARCH"); fi
-              if bst2 "$BST2_IMAGE" bst --no-interactive --config /src/buildstream-ci.conf \
+              # bst_parallel_query.py is `bst` with the remote checks run 16
+              # at a time; BuildStream's own loop asks about one element at a
+              # time, about 17 minutes for Ohio's 1,200 elements.
+              if bst2 "$BST2_IMAGE" python3 /src/.bst-ci/scripts/bst_parallel_query.py \
+                   --no-interactive --config /src/buildstream-ci.conf \
                    "${arch_opt[@]}" artifact show --deps all "$BST_TARGET" > plan-artifacts.txt; then
                 avail=(-e PLAN_AVAILABILITY=/src/plan-artifacts.txt)
                 echo "Remote caches have $(grep -cE '^\s*available ' plan-artifacts.txt || true) elements"
