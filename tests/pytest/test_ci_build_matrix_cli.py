@@ -185,3 +185,81 @@ def test_missing_plan_availability_file_plans_everything(tmp_path):
     data = json.loads(result.stdout)
     assert data["core"] == "core/glibc.bst"
     assert "not found" in result.stderr
+
+
+def run_matrix_env(tmp_path, plan_lines, target, num_chunks, core_split, extra_env):
+    (tmp_path / "build-plan.txt").write_text("\n".join(plan_lines) + "\n")
+    env = {"PATH": "/usr/bin:/bin", **extra_env}
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT_PATH), target, str(num_chunks), str(core_split)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+    )
+    return json.loads(result.stdout), result.stderr
+
+
+def test_single_owner_puts_shared_elements_in_core(tmp_path):
+    # Both leaves need glibc, so it goes to core; each leaf to its own chunk.
+    # core_split does not apply.
+    data, err = run_matrix_env(
+        tmp_path, FRAMED, "target.bst", 2, 200, {"PLAN_STRATEGY": "single_owner"}
+    )
+    assert data["core"] == "core/glibc.bst"
+    assert sorted(data["matrix"].values()) == ["leaf/a.bst", "leaf/b.bst"]
+    assert set(data["cache_keys"]) == set(data["matrix"])
+    assert data["final"] == "target.bst"
+    assert "single_owner plan: core 1, chunks [1, 1]" in err
+
+
+def test_single_owner_counts_remote_artifacts_as_cached(tmp_path):
+    (tmp_path / "artifacts.txt").write_text("available core/glibc.bst\n")
+    data, _ = run_matrix_env(
+        tmp_path, FRAMED, "target.bst", 2, 200,
+        {"PLAN_STRATEGY": "single_owner", "PLAN_AVAILABILITY": str(tmp_path / "artifacts.txt")},
+    )
+    assert data["core"] == ""
+    assert sorted(data["matrix"].values()) == ["leaf/a.bst", "leaf/b.bst"]
+
+
+def test_single_owner_balances_by_recorded_minutes(tmp_path):
+    # Three independent leaves on two chunks: by count, two share a chunk.
+    # With times, the 60-minute leaf gets a chunk of its own.
+    plan = [
+        _framed("leaf/a.bst", "wait", "ka"),
+        _framed("leaf/b.bst", "wait", "kb"),
+        _framed("leaf/heavy.bst", "wait", "kh"),
+        _framed("target.bst", "wait", "kt", build=["leaf/a.bst", "leaf/b.bst", "leaf/heavy.bst"]),
+    ]
+    (tmp_path / "times.json").write_text(json.dumps(
+        {"seconds": {"leaf/a.bst": [60], "leaf/b.bst": [60], "leaf/heavy.bst": [3600]}}
+    ))
+    data, _ = run_matrix_env(
+        tmp_path, plan, "target.bst", 2, 200,
+        {"PLAN_STRATEGY": "single_owner", "PLAN_TIMES": str(tmp_path / "times.json")},
+    )
+    chunks = sorted(sorted(v.split()) for v in data["matrix"].values())
+    assert chunks == [["leaf/a.bst", "leaf/b.bst"], ["leaf/heavy.bst"]]
+
+
+def test_single_owner_without_dependency_data_uses_round_robin(tmp_path):
+    (tmp_path / "rr").mkdir()
+    (tmp_path / "so").mkdir()
+    rr = run_matrix(tmp_path / "rr", LEGACY, "target.bst", 2, 1)
+    so, err = run_matrix_env(
+        tmp_path / "so", LEGACY, "target.bst", 2, 1, {"PLAN_STRATEGY": "single_owner"}
+    )
+    assert so == rr
+    assert "using round-robin" in err
+
+
+def test_unreadable_plan_times_balances_by_count(tmp_path):
+    (tmp_path / "times.json").write_text("not json")
+    data, err = run_matrix_env(
+        tmp_path, FRAMED, "target.bst", 2, 200,
+        {"PLAN_STRATEGY": "single_owner", "PLAN_TIMES": str(tmp_path / "times.json")},
+    )
+    assert data["core"] == "core/glibc.bst"
+    assert "balancing by count" in err

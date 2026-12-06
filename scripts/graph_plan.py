@@ -134,6 +134,7 @@ class Plan:
     core: list[str]
     jobs: list[list[str]]
     waves: list[list[str]]
+    peeled: list[str] = field(default_factory=list)
 
 
 def plan_graph(
@@ -141,26 +142,71 @@ def plan_graph(
     num_jobs: int,
     exclude: set[str] = frozenset(),
     cost: dict[str, float] | None = None,
+    peel: bool = False,
 ) -> Plan:
     """Partition uncached elements into a shared core and N disjoint jobs.
 
     `exclude` names elements built elsewhere (the final target). `cost` maps
     element names to estimated build minutes; unknown elements cost 1.
+
+    With `peel`, a sink that needs more than one job's share of the work and
+    is the only one to need two or more of its direct dependencies (an
+    aggregate such as an OCI base layer, which needs most of the graph) is
+    left out of the plan, so its dependencies become sinks and spread over
+    the jobs. The caller's final job builds what the plan leaves out, as it
+    builds the target, so the peeled sinks together cost at most one job's
+    share. Plan.peeled lists them.
     """
     cost = cost or {}
     order = [e.name for e in elements if not e.cached and e.name not in exclude]
     if not order:
         return Plan(core=[], jobs=[], waves=[])
-    wanted = set(order)
-    closures = {n: c & wanted for n, c in uncached_closures(elements).items() if n in wanted}
+    all_closures = uncached_closures(elements)
 
     def weight(names) -> float:
         return sum(cost.get(n, 1.0) for n in names)
 
-    needed_by_other = set()
-    for n, c in closures.items():
-        needed_by_other |= c - {n}
-    sinks = [n for n in order if n not in needed_by_other]
+    wanted = set(order)
+    peeled: list[str] = []
+    deps_of = {e.name: set(e.deps) for e in elements}
+    while True:
+        # An aggregate frees its direct uncached dependencies as new sinks.
+        direct = {n: deps_of.get(n, set()) & wanted for n in wanted}
+        closures = {n: all_closures[n] & wanted for n in wanted}
+        needed_by_other = set()
+        for n, c in closures.items():
+            needed_by_other |= c - {n}
+        sinks = [n for n in order if n in wanted and n not in needed_by_other]
+        if not peel or num_jobs <= 1:
+            break
+        share = weight(wanted | set(peeled)) / num_jobs
+        # needers[d]: how many other wanted elements need d. A direct
+        # dependency of sink s that only s needs becomes a sink without s.
+        needers: dict[str, int] = {}
+        for n, c in closures.items():
+            for d in c - {n}:
+                needers[d] = needers.get(d, 0) + 1
+        heavy = [
+            s for s in sinks
+            if weight(closures[s]) > 1.25 * share
+            and sum(1 for d in direct[s] if needers.get(d) == 1) >= 2
+        ]
+        # The final job builds the peeled sinks one after another, so keep
+        # them to at most one job's share of the work, cheapest first.
+        heavy.sort(key=lambda s: cost.get(s, 1.0))
+        room = share - weight(peeled)
+        take = []
+        for s in heavy:
+            if cost.get(s, 1.0) <= room:
+                take.append(s)
+                room -= cost.get(s, 1.0)
+        if not take:
+            break
+        wanted -= set(take)
+        peeled += take
+    order = [n for n in order if n in wanted]
+    if not order:
+        return Plan(core=[], jobs=[], waves=[], peeled=[n for n in peeled])
     # Largest closures first, ties in stage order, so the result is stable.
     position = {n: i for i, n in enumerate(order)}
     sinks.sort(key=lambda n: (-weight(closures[n]), position[n]))
@@ -196,7 +242,12 @@ def plan_graph(
             out_jobs.append(owned)
     # Heaviest job first, so its name and index are the most stable.
     out_jobs.sort(key=lambda j: (-weight(j), position[j[0]]))
-    return Plan(core=core, jobs=out_jobs, waves=compute_waves(elements, exclude=set(exclude)))
+    return Plan(
+        core=core,
+        jobs=out_jobs,
+        waves=compute_waves(elements, exclude=set(exclude)),
+        peeled=[n for n in peeled],
+    )
 
 
 def duplicate_factor(

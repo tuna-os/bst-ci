@@ -164,6 +164,21 @@ on:
         required: false
         type: boolean
         default: false
+      plan_strategy:
+        description: >-
+          How the planner deals the elements to build out to core and the
+          chunks. round_robin (the default) puts the first core_split
+          elements in core and deals the rest out in turn, so each chunk
+          rebuilds much of what the others need. single_owner uses
+          graph_plan.plan_graph: elements that two or more chunks need go to
+          core, every other element to the one chunk that needs it, with the
+          chunks balanced by the build minutes in data/build-times.json.
+          With plan_from_remotes, round_robin put all of Ohio's 86 elements
+          in core, which built them on one runner for 167 min (Ohio run
+          47607752294). core_split does not apply to single_owner.
+        required: false
+        type: string
+        default: 'round_robin'
       runner_label:
         description: >-
           runs-on label for the planning/core/chunk jobs on x86_64. Defaults to
@@ -318,6 +333,7 @@ jobs:
         env:
           BST_FLAGS: --no-interactive
           PLAN_FROM_REMOTES: ${{ inputs.plan_from_remotes }}
+          PLAN_STRATEGY: ${{ inputs.plan_strategy }}
         run: |
           mkdir -p "$HOME/.cache/buildstream" logs
 
@@ -349,7 +365,12 @@ jobs:
             fi
           fi
 
-          bst2 "${avail[@]}" "$BST2_IMAGE" \
+          case "$PLAN_STRATEGY" in
+            round_robin|single_owner) ;;
+            *) echo "::error::plan_strategy must be round_robin or single_owner"; exit 1 ;;
+          esac
+          bst2 "${avail[@]}" -e PLAN_STRATEGY="$PLAN_STRATEGY" \
+            -e PLAN_TIMES=/src/.bst-ci/data/build-times.json "$BST2_IMAGE" \
             python3 /src/.bst-ci/scripts/ci-build-matrix.py "$BST_TARGET" \
               "$NUM_CHUNKS" "$CORE_SPLIT" > matrix.json
 
@@ -377,7 +398,12 @@ jobs:
         if: always()
         with:
           name: plan-report-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}
-          path: plan-report.json
+          # plan-show.txt and plan-artifacts.txt are the planner's input, so
+          # a plan can be replayed offline with ci-build-matrix.py.
+          path: |
+            plan-report.json
+            plan-show.txt
+            plan-artifacts.txt
           retention-days: 30
           if-no-files-found: ignore
 

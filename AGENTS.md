@@ -69,6 +69,9 @@ longer runs.
 `bst artifact show` reports on a remote (`PLAN_AVAILABILITY`), and
 `estimate_build.py --plan-from-remotes` models the same plan. Both read that
 output with `graph_plan.read_availability`.
+`plan_strategy: single_owner` is another: ci-build-matrix.py takes core and
+the chunks from `graph_plan.plan_graph` (`single_owner_split`), and
+`estimate()` models the same plan in its `so_*` fields.
 
 `scripts/follow_junctions.py` and `.github/workflows/follow-junctions.yml`
 keep a caller's junction refs and patch queues the same as

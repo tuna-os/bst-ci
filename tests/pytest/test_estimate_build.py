@@ -182,3 +182,24 @@ def test_shipped_build_times_load():
     times = eb.load_times(DATA)
     assert len(times) > 100
     assert all(v and all(s > 0 for s in v) for v in times.values())
+
+
+def test_single_owner_builds_shared_elements_once(elements):
+    # base and lib are needed by both app1 and app2, so they go to core.
+    # Chunks: [tool, app2] (45 min) and [app1] (30 min); nothing built twice.
+    est = eb.estimate(elements, set(), TIMES, num_chunks=2, core_split=1, final_target="image.bst")
+    assert est.so_core == pytest.approx(30)
+    assert sorted(est.so_chunks) == pytest.approx([30, 45])
+    assert est.so_final == pytest.approx(1)
+    assert est.single_owner_wall == pytest.approx(76)
+    assert est.as_dict()["single_owner"]["wall_minutes"] == pytest.approx(76)
+
+
+def test_single_owner_with_remotes_gives_the_work_a_chunk(elements):
+    # Only app2 is left to build: it gets a chunk, and core builds nothing.
+    available = {"base.bst", "lib.bst", "tool.bst", "app1.bst"}
+    est = eb.estimate(elements, available, TIMES, num_chunks=2, core_split=200, final_target="image.bst")
+    assert est.so_core == 0
+    assert est.so_chunks == pytest.approx([40])
+    assert est.single_owner_wall == pytest.approx(41)
+    assert "plan_strategy single_owner" in eb.markdown(est, "t", 6)

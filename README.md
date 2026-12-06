@@ -122,6 +122,22 @@ they need them. A caller without `buildstream-ci.conf` gets the usual plan.
 The chunk names and cache keys change, so the chunk caches start again one
 time. Set the same input on `estimate-build.yml` to estimate this plan.
 
+### Give each element one owner
+
+`plan_strategy` (default `round_robin`) says how the planner divides the
+elements to build between core and the chunks. `round_robin` puts the first
+`core_split` elements in core and deals the rest out in turn. Each chunk
+then builds again much of what the other chunks need. With
+`plan_from_remotes`, few elements are left, so core gets all of them: on
+Ohio, core built 86 elements on one runner for 167 minutes
+(run 47607752294).
+
+`single_owner` uses `graph_plan.plan_graph` instead. An element that two or
+more chunks need goes to core. Every other element goes to the one chunk
+that needs it. The plan balances the chunks by the build minutes in
+`data/build-times.json`. `core_split` does not apply. The estimate shows
+this plan in its own row.
+
 ### Stop the run after a chunk fails
 
 `fail_fast` (default `false`) sets `fail-fast` on the chunk matrix. When one
