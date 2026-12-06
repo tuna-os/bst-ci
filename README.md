@@ -134,7 +134,7 @@ Ohio, core built 86 elements on one runner for 167 minutes
 
 `single_owner` uses `graph_plan.plan_graph` instead. An element that two or
 more chunks need goes to core. Every other element goes to the one chunk
-that needs it. The chunks are balanced by the build minutes in
+that needs it. The plan balances the chunks by the build minutes in
 `data/build-times.json`. `core_split` does not apply. The estimate shows
 this plan in its own row.
 
