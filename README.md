@@ -122,6 +122,12 @@ they need them. A caller without `buildstream-ci.conf` gets the usual plan.
 The chunk names and cache keys change, so the chunk caches start again one
 time. Set the same input on `estimate-build.yml` to estimate this plan.
 
+BuildStream asks the remote caches about one element at a time. On Ohio's
+1,206 elements with three remotes, that takes about 17 minutes. So both
+workflows run `bst` through `scripts/bst_parallel_query.py`, which asks 16 at
+a time. In the container, `BST_CI_QUERY_JOBS` sets that number, and 1
+gives BuildStream's own loop.
+
 ### Give each element one owner
 
 `plan_strategy` (default `round_robin`) says how the planner divides the
