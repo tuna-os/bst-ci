@@ -269,3 +269,37 @@ def test_the_script_has_no_push_path():
     assert "scope=repository:{name}:pull" in source
     with pytest.raises(SystemExit):
         cas_bootstrap.main(["push", "x"])
+
+
+@needs_zstd
+def test_pull_stage_seeds_every_shard_of_a_sharded_archive(tmp_path, monkeypatch):
+    first = make_archive(tmp_path / "a")
+    tree = tmp_path / "b" / "tree"
+    (tree / "cas/objects/cd").mkdir(parents=True)
+    (tree / "cas/objects/cd/ef01").write_text("second shard")
+    plain = tmp_path / "b" / "cas.tar"
+    with tarfile.open(plain, "w") as tar:
+        tar.add(tree, arcname=".")
+    subprocess.run(["zstd", "-q", "-f", str(plain), "-o", str(plain) + ".zst"], check=True)
+    second = Path(str(plain) + ".zst").read_bytes()
+    blobs = {sha256(first): first, sha256(second): second}
+    manifest = {
+        "layers": [
+            {"mediaType": MEDIA_TYPE, "digest": d, "size": len(b)}
+            for d, b in blobs.items()
+        ]
+    }
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(cas_bootstrap, "fetch_manifest", lambda ref, auth=None: manifest)
+    def fake_download(ref, digest, size, target, auth=None):
+        return Path(target).write_bytes(blobs[digest])
+
+    monkeypatch.setattr(cas_bootstrap, "download", fake_download)
+
+    row = cas_bootstrap.pull_stage(REF, "core", cache, pull_args())
+
+    assert row["status"].startswith("seeded")
+    assert (cache / "cas/objects/ab/cdef").read_text() == "blob"
+    assert (cache / "cas/objects/cd/ef01").read_text() == "second shard"
+    assert row["size"] == len(first) + len(second)

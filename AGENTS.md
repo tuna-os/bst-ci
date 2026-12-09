@@ -79,6 +79,8 @@ projectbluefin/dakota's newest green `testing` build. Then junction elements
 come from Dakota's public cache. The script only changes files; the workflow
 finds the Dakota commit and opens the pull request.
 
+An archive can have several CAS layers (`archive --shards`, the `cas_shards`
+input); every reader must take `cas_layers()`, not only the first layer.
 `scripts/cas_transport.py` owns the GHCR CAS archive transport: the
 `cache-<image><arch>-<stage>:<tag>` reference format, the
 `application/vnd.buildstream.cas.tar.zst` media type, the archive/restore

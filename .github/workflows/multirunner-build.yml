@@ -179,6 +179,17 @@ on:
         required: false
         type: string
         default: 'round_robin'
+      cas_shards:
+        description: >-
+          Split each core and chunk CAS archive into this many files, pushed
+          as the layers of one manifest. The restore then downloads and
+          extracts the layers at the same time: on a GitHub runner one stream
+          reached 58 MB/s and one writer 64 MB/s, eight ranges 220 MB/s
+          (bst-ci#152). Callers must restore with this bst-ci revision or
+          later. 1 keeps one file.
+        required: false
+        type: string
+        default: '1'
       runner_label:
         description: >-
           runs-on label for the planning/core/chunk jobs on x86_64. Defaults to
@@ -232,6 +243,7 @@ env:
   SOFT_CHUNK_BUDGET: ${{ inputs.soft_chunk_budget }}
   CHUNK_BUDGET_MINUTES: ${{ inputs.chunk_budget_minutes }}
   DELTA_CHUNK_ARCHIVES: ${{ inputs.delta_chunk_archives }}
+  CAS_SHARDS: ${{ inputs.cas_shards }}
   # ci-build-matrix.py's get_build_plan() reads BST_ARCH and passes
   # `-o arch $BST_ARCH` to `bst show`. Previously this env var was simply
   # unset, letting bst auto-detect the (x86_64) runner's own arch; now it's
@@ -539,9 +551,12 @@ jobs:
           # 47653218908 built core for 5 hours and then filled the disk here.
           df -h --output=avail "${{ github.workspace }}"
           python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
-            "$HOME/.cache/buildstream" "${{ github.workspace }}" cas-core.tar.zst --remove-files
-          ls -l cas-core.tar.zst
-          oras push "$CORE_REF" cas-core.tar.zst:application/vnd.buildstream.cas.tar.zst
+            "$HOME/.cache/buildstream" "${{ github.workspace }}" cas-core.tar.zst --remove-files \
+            --shards "$CAS_SHARDS"
+          shopt -s nullglob
+          files=(cas-core.tar.zst cas-core.tar.zst.part*)
+          ls -l "${files[@]}"
+          python3 .bst-ci/scripts/cas_transport.py push "$CORE_REF" "${files[@]}"
 
       - name: Save BuildStream sources after checkpoint
         if: always() && steps.sources.outputs.cache-primary-key != '' && steps.sources.outputs.cache-hit != 'true'
@@ -764,11 +779,13 @@ jobs:
           fi
           if ! python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
             "$HOME/.cache/buildstream" "${{ github.workspace }}" "cas-${{ matrix.chunk }}.tar.zst" \
-            --reserve-bytes "$reserve" "${base_list[@]}"; then
+            --reserve-bytes "$reserve" --shards "$CAS_SHARDS" "${base_list[@]}"; then
             echo "::warning::chunk CAS archive failed (disk free now: $(df -h --output=avail "${{ github.workspace }}" | tail -1)); skipping the cache push — the next run rebuilds this chunk"
             exit 0
           fi
-          ls -l "cas-${{ matrix.chunk }}.tar.zst"
+          shopt -s nullglob
+          files=("cas-${{ matrix.chunk }}.tar.zst" "cas-${{ matrix.chunk }}.tar.zst".part*)
+          ls -l "${files[@]}"
           # These tags are a cache, not a deliverable: a failed push costs the
           # next run some rebuild time, never correctness. Retry transient
           # registry errors and warn rather than fail — run 33167876228 lost
@@ -777,8 +794,7 @@ jobs:
           # every other chunk's work along with it.
           push_cache() {
             for i in 1 2 3; do
-              oras push "$1" \
-                "cas-${{ matrix.chunk }}.tar.zst:application/vnd.buildstream.cas.tar.zst" && return 0
+              oras push "$1" "${files[@]/%/:application/vnd.buildstream.cas.tar.zst}" && return 0
               echo "cache push attempt $i for $1 failed; retrying in $((i * 10))s"
               sleep "$((i * 10))"
             done
