@@ -190,6 +190,16 @@ on:
         required: false
         type: string
         default: '1'
+      early_chunks:
+        description: >-
+          Start the part of each chunk that needs nothing core builds as soon
+          as the plan exists, beside core, in a build_early job; the rest of
+          the chunk waits for core as before and restores that early archive.
+          On Ohio run 48148720021 the kernel needed only artifacts a remote
+          had, yet waited 109 minutes for core to build and push.
+        required: false
+        type: boolean
+        default: false
       runner_label:
         description: >-
           runs-on label for the planning/core/chunk jobs on x86_64. Defaults to
@@ -267,6 +277,9 @@ jobs:
     timeout-minutes: 90
     outputs:
       matrix_keys: ${{ steps.matrix.outputs.matrix_keys }}
+      early_keys: ${{ steps.matrix.outputs.early_keys }}
+      late_keys: ${{ steps.matrix.outputs.late_keys }}
+      early_needs: ${{ steps.matrix.outputs.early_needs }}
       matrix_data: ${{ steps.matrix.outputs.matrix_data }}
       cache_keys: ${{ steps.matrix.outputs.cache_keys }}
       core_targets: ${{ steps.matrix.outputs.core_targets }}
@@ -346,6 +359,7 @@ jobs:
           BST_FLAGS: --no-interactive
           PLAN_FROM_REMOTES: ${{ inputs.plan_from_remotes }}
           PLAN_STRATEGY: ${{ inputs.plan_strategy }}
+          EARLY_CHUNKS: ${{ inputs.early_chunks }}
         run: |
           mkdir -p "$HOME/.cache/buildstream" logs
 
@@ -385,7 +399,7 @@ jobs:
             round_robin|single_owner) ;;
             *) echo "::error::plan_strategy must be round_robin or single_owner"; exit 1 ;;
           esac
-          bst2 "${avail[@]}" -e PLAN_STRATEGY="$PLAN_STRATEGY" \
+          bst2 "${avail[@]}" -e PLAN_STRATEGY="$PLAN_STRATEGY" -e EARLY_CHUNKS="$EARLY_CHUNKS" \
             -e PLAN_TIMES=/src/.bst-ci/data/build-times.json "$BST2_IMAGE" \
             python3 /src/.bst-ci/scripts/ci-build-matrix.py "$BST_TARGET" \
               "$NUM_CHUNKS" "$CORE_SPLIT" > matrix.json
@@ -396,7 +410,11 @@ jobs:
           import json
           data = json.load(open('matrix.json'))
           keys = list(data['matrix'].keys())
+          early = data.get('early', [])
           print(f'matrix_keys={json.dumps(keys)}')
+          print(f'early_keys={json.dumps(early)}')
+          print(f'late_keys={json.dumps([k for k in keys if k not in early])}')
+          print(f'early_needs={json.dumps(data.get(\"early_needs\", {}))}')
           print(f'matrix_data={json.dumps(data[\"matrix\"])}')
           print(f'cache_keys={json.dumps(data.get(\"cache_keys\", {}))}')
           print(f'core_targets={data.get(\"core\", \"\")}')
@@ -585,12 +603,14 @@ jobs:
     # the core CAS. Adding chunks does not help with that — moving the shared
     # expensive elements into core (extra_core_targets) and/or raising
     # runner_label does.
-    needs: [planning, build_core]
+    # build_early's elements are not needed here unless early_needs says so;
+    # a failed early chunk only means this chunk rebuilds what it needed.
+    needs: [planning, build_core, build_early]
     # !cancelled(), not always(): both run the chunks when build_core was
     # skipped, but always() also started all of them after the run was
     # cancelled (tromso run 47471099088, 2026-12-05). The salvage push
     # inside a chunk that is already running keeps its own always().
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && needs.planning.outputs.matrix_keys != '[]' }}
+    if: ${{ !cancelled() && needs.planning.result == 'success' && needs.build_core.result != 'failure' && needs.planning.outputs.late_keys != '[]' }}
     runs-on: ${{ inputs.arch == 'aarch64' && inputs.runner_label_aarch64 || inputs.runner_label }}
     # Default 360; see the chunk_timeout_minutes input. The planning job
     # checks that it leaves room for the salvage push after the budget.
@@ -602,12 +622,14 @@ jobs:
       # Default false; see the fail_fast input.
       fail-fast: ${{ inputs.fail_fast }}
       matrix:
-        chunk: ${{ fromJson(needs.planning.outputs.matrix_keys) }}
+        chunk: ${{ fromJson(needs.planning.outputs.late_keys) }}
     env:
       TARGETS: ${{ fromJson(needs.planning.outputs.matrix_data)[matrix.chunk] }}
       CHUNK_CACHE_KEY: ${{ fromJson(needs.planning.outputs.cache_keys)[matrix.chunk] }}
+      CHUNK_STAGE: late
+      EARLY_NEEDED: ${{ join(fromJson(needs.planning.outputs.early_needs)[matrix.chunk], ' ') }}
     name: Build ${{ matrix.chunk }}
-    steps:
+    steps: &chunk_steps
       # Setup ORAS, Login and the cache check come first: an exact-key hit
       # ends the job there. "Free disk space" alone took about 4 of the 5
       # minutes of a no-op chunk (bst-ci#142, section 4.1).
@@ -672,7 +694,7 @@ jobs:
             bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Core Cache
-        if: steps.cache_check.outputs.cache_hit != 'true'
+        if: steps.cache_check.outputs.cache_hit != 'true' && env.CHUNK_STAGE != 'early'
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
@@ -685,8 +707,30 @@ jobs:
 
       # Before the chunk's own `:latest` restore, so the chunk's earlier work
       # stays in its archive and only core's objects are left out.
+      # Before the snapshot, so a delta archive leaves these objects out too:
+      # build_final restores every early archive anyway.
+      - name: Restore early chunk caches
+        if: steps.cache_check.outputs.cache_hit != 'true' && env.EARLY_NEEDED != ''
+        env:
+          CACHE_KEYS: ${{ needs.planning.outputs.cache_keys }}
+        run: |
+          set -euo pipefail
+          REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          for chunk in $EARLY_NEEDED; do
+            key=$(echo "$CACHE_KEYS" | jq -r --arg c "$chunk" '.[$c] // empty')
+            base="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${chunk}"
+            # The exact key exists only if the early chunk finished; otherwise
+            # its salvage push, and whatever is missing is built here.
+            if [ -n "$key" ] && oras manifest fetch "${base}:${key}" > /dev/null 2>&1; then
+              python3 .bst-ci/scripts/cas_transport.py restore "${base}:${key}" "$HOME/.cache/buildstream"
+            else
+              echo "::warning::${chunk} has no complete archive; this chunk builds what it needs of it"
+              python3 .bst-ci/scripts/cas_transport.py restore "${base}:latest" "$HOME/.cache/buildstream"
+            fi
+          done
+
       - name: Record core CAS objects
-        if: steps.cache_check.outputs.cache_hit != 'true' && env.DELTA_CHUNK_ARCHIVES == 'true'
+        if: steps.cache_check.outputs.cache_hit != 'true' && env.DELTA_CHUNK_ARCHIVES == 'true' && env.CHUNK_STAGE != 'early'
         run: python3 .bst-ci/scripts/cas_transport.py snapshot "$HOME/.cache/buildstream" "$RUNNER_TEMP/core-objects.list"
 
       - name: Restore Chunk Cache (fallback to latest)
@@ -829,3 +873,26 @@ jobs:
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: ignore
+
+  # Chunks (or parts of chunks) that need nothing core builds: they start
+  # beside core. Same steps as build_deps (the YAML anchor), but no core
+  # restore, so their archive holds everything they built.
+  build_early:
+    needs: planning
+    if: ${{ !cancelled() && needs.planning.outputs.early_keys != '[]' && needs.planning.outputs.early_keys != '' }}
+    runs-on: ${{ inputs.arch == 'aarch64' && inputs.runner_label_aarch64 || inputs.runner_label }}
+    timeout-minutes: ${{ inputs.chunk_timeout_minutes }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: ${{ inputs.fail_fast }}
+      matrix:
+        chunk: ${{ fromJson(needs.planning.outputs.early_keys) }}
+    env:
+      TARGETS: ${{ fromJson(needs.planning.outputs.matrix_data)[matrix.chunk] }}
+      CHUNK_CACHE_KEY: ${{ fromJson(needs.planning.outputs.cache_keys)[matrix.chunk] }}
+      CHUNK_STAGE: early
+      EARLY_NEEDED: ''
+    name: Build ${{ matrix.chunk }}
+    steps: *chunk_steps

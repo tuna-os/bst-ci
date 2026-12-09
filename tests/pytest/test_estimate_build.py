@@ -203,3 +203,14 @@ def test_single_owner_with_remotes_gives_the_work_a_chunk(elements):
     assert est.so_chunks == pytest.approx([40])
     assert est.single_owner_wall == pytest.approx(41)
     assert "plan_strategy single_owner" in eb.markdown(est, "t", 6)
+
+
+def test_early_chunks_start_tool_beside_core(elements):
+    # tool needs nothing core builds (base, lib), so it runs beside core; the
+    # late parts (app2 40, app1 30) wait for core (30) and for tool (5).
+    est = eb.estimate(elements, set(), TIMES, num_chunks=2, core_split=1, final_target="image.bst")
+    assert est.so_early == pytest.approx([5])
+    assert sorted(est.so_late) == pytest.approx([30, 40])
+    assert est.early_chunks_wall == pytest.approx(30 + 40 + 1)
+    assert est.as_dict()["single_owner"]["early_chunks_wall_minutes"] == pytest.approx(71)
+    assert "with early_chunks: 1 chunks start beside core" in eb.markdown(est, "t", 6)

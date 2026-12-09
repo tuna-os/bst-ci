@@ -26,6 +26,8 @@ Output (JSON to stdout):
       "core": "el1 el2 ...",
       "matrix": {"chunk1-name": "el3 el4 ...", ...},
       "cache_keys": {"chunk1-name": "sha256hex", ...},
+      "early": ["early0-name", ...],               # with EARLY_CHUNKS=true
+      "early_needs": {"chunk0-name": ["early0-name"]},
       "final": "<target>"
     }
 """
@@ -224,6 +226,56 @@ def single_owner_split(
     return plan.core, plan.jobs
 
 
+def split_early(
+    raw: str,
+    chunks: list[list[dict]],
+    core_names: list[str],
+    availability_text: str | None = None,
+) -> tuple[list[list[dict]], list[list[dict]]] | None:
+    """Split each chunk into the elements that need nothing core builds and the rest.
+
+    The first part of each chunk can start as soon as the plan exists, beside
+    core, instead of after core has built and pushed (bst-ci#152). On Ohio
+    run 48148720021 the kernel needed only freedesktop-sdk artifacts that a
+    remote had, yet waited 109 minutes for core; only the initramfs and boot
+    layers after it needed core.
+
+    An element is early when its uncached closure holds no core element. Its
+    dependencies in the chunk are then early too, so the early part of a
+    chunk builds on its own. Returns (early parts, late parts), index for
+    index with `chunks`; or None when the output has no dependency data.
+    """
+    graph = graph_plan.parse_show(raw)
+    if not graph:
+        return None
+    if availability_text:
+        status = graph_plan.read_availability(availability_text)
+        for e in graph:
+            if status.get(e.name, False):
+                e.state = "cached"
+    closures = graph_plan.uncached_closures(graph)
+    core = set(core_names)
+    early, late = [], []
+    for chunk in chunks:
+        needs_core = [bool(closures.get(e["name"], set()) & core) for e in chunk]
+        early.append([e for e, n in zip(chunk, needs_core, strict=True) if not n])
+        late.append([e for e, n in zip(chunk, needs_core, strict=True) if n])
+    return early, late
+
+
+def early_needs(raw: str, late: dict[str, list[str]], early: dict[str, list[str]]) -> dict[str, list[str]]:
+    """For each late chunk, the early chunks whose elements it needs."""
+    closures = graph_plan.uncached_closures(graph_plan.parse_show(raw))
+    owner = {name: chunk for chunk, names in early.items() for name in names}
+    needs = {}
+    for chunk, names in late.items():
+        needed = set()
+        for name in names:
+            needed |= closures.get(name, set())
+        needs[chunk] = sorted({owner[n] for n in needed if n in owner})
+    return needs
+
+
 def chunk_list(data: list, num_chunks: int) -> list[list]:
     """Split data into N chunks using round-robin distribution."""
     return [data[i::num_chunks] for i in range(num_chunks)]
@@ -349,14 +401,28 @@ def main():
     # Build the matrix
     matrix = {}
     cache_keys = {}
-    for i, chunk in enumerate(chunks):
-        if not chunk:
-            continue
-        name = make_chunk_name(i, chunk)
+    early_names = []
+    split_parts = None
+    if os.environ.get("EARLY_CHUNKS") == "true":
+        split_parts = split_early(raw, chunks, [e["name"] for e in core_elements], availability_text)
+        if split_parts is None:
+            print("EARLY_CHUNKS needs bst show dependency data; every chunk waits for core", file=sys.stderr)
+    if split_parts is not None:
+        named = []
+        for i, (early_part, late_part) in enumerate(zip(*split_parts, strict=True)):
+            if early_part:
+                named.append((make_chunk_name(i, early_part).replace("chunk", "early", 1), early_part, True))
+            if late_part:
+                named.append((make_chunk_name(i, late_part), late_part, False))
+    else:
+        named = [(make_chunk_name(i, chunk), chunk, False) for i, chunk in enumerate(chunks) if chunk]
+    for name, chunk, is_early in named:
         matrix[name] = " ".join(e["name"] for e in chunk)
         key = compute_cache_key(chunk)
         if key:
             cache_keys[name] = key
+        if is_early:
+            early_names.append(name)
 
     result = {
         "core": core_targets,
@@ -364,6 +430,12 @@ def main():
         "cache_keys": cache_keys,
         "final": target,
     }
+
+    if split_parts is not None:
+        late = {n: v.split() for n, v in matrix.items() if n not in early_names}
+        result["early"] = early_names
+        result["early_needs"] = early_needs(raw, late, {n: matrix[n].split() for n in early_names})
+        print(f"Chunks that start beside core: {early_names}", file=sys.stderr)
 
     print(json.dumps(result))
     write_report(raw, target, num_chunks, core_split)
