@@ -87,6 +87,21 @@ on:
         required: false
         type: string
         default: 'registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2:64eb0b4930d57a92710822898fb73af6cc1ae35d'
+      alignment_fatal:
+        description: >-
+          Fail this job when a junction element is on no remote cache because
+          of a cause that alignment_allow does not list (scripts/alignment_check.py).
+          The report is in the summary and the comment either way. Use it in a
+          project that follows Dakota's junctions, so a change that costs
+          Dakota's cache fails its pull request.
+        required: false
+        type: boolean
+        default: false
+      alignment_allow:
+        description: 'File in the caller repository that lists accepted causes, one name or fnmatch pattern per line'
+        required: false
+        type: string
+        default: '.github/dakota-alignment-allow.txt'
 
 permissions:
   contents: read
@@ -109,6 +124,7 @@ jobs:
       HISTORY_WORKFLOW: ${{ inputs.history_workflow }}
       HISTORY_RUNS: ${{ inputs.history_runs }}
       BST2_IMAGE: ${{ inputs.bst2_image }}
+      ALIGNMENT_ALLOW: ${{ inputs.alignment_allow }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -197,6 +213,25 @@ jobs:
             --markdown estimate/estimate.md
           cat estimate/estimate.md >> "$GITHUB_STEP_SUMMARY"
 
+      # Before the comment, so the comment says why the job is about to fail.
+      - name: Check alignment with Dakota's cache
+        id: alignment
+        run: |
+          set -uo pipefail
+          times=estimate/times.json
+          [ -f "$times" ] || times=.bst-ci/data/build-times.json
+          rc=0
+          python3 -I .bst-ci/scripts/alignment_check.py \
+            --show estimate/show.txt --artifacts estimate/artifacts.txt --times "$times" \
+            --allow "$ALIGNMENT_ALLOW" --fatal \
+            --markdown estimate/alignment.md --json estimate/alignment.json > /dev/null || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+            echo "::warning::alignment check could not run (exit $rc)"
+            exit 0
+          fi
+          cat estimate/alignment.md >> "$GITHUB_STEP_SUMMARY"
+          echo "new_causes=$([ "$rc" -eq 2 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
       - name: Comment on the pull request
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
@@ -209,6 +244,7 @@ jobs:
             echo "$marker"
             cat estimate/estimate.md
             echo
+            if [ -f estimate/alignment.md ]; then cat estimate/alignment.md; echo; fi
             echo "<sub>For ${SHA:0:12}. Build time only comes from recorded builds; see tuna-os/bst-ci \`estimate-build.yml\`.</sub>"
           } > estimate/comment.md
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
@@ -226,3 +262,9 @@ jobs:
           path: estimate/
           retention-days: 30
           if-no-files-found: ignore
+
+      - name: Fail on new causes of cache misses
+        if: inputs.alignment_fatal && steps.alignment.outputs.new_causes == 'true'
+        run: |
+          echo "::error::This change gives junction elements keys that no remote cache has. See the alignment report in the summary: make the graph match Dakota's or list the cause in $ALIGNMENT_ALLOW with a reason."
+          exit 1

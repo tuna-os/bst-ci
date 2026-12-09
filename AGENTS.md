@@ -81,6 +81,10 @@ finds the Dakota commit and opens the pull request. The script takes every
 upstream path through `upstream_path()`, which refuses a symbolic link: the
 upstream tree is another project's commit, and a link in it can name a file
 of the runner (the job's token is in `/proc/self/environ`).
+`scripts/alignment_check.py` says which junction elements no remote has and
+which project change causes each. The planning job reports it, and
+`estimate-build.yml` fails a pull request on a cause that the caller's
+`.github/dakota-alignment-allow.txt` does not list (`alignment_fatal`).
 
 An archive can have several CAS layers (`archive --shards`, the `cas_shards`
 input); every reader must take `cas_layers()`, not only the first layer.

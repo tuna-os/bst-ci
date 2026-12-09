@@ -403,6 +403,19 @@ jobs:
           print(f'final_target={data[\"final\"]}')
           " >> "$GITHUB_OUTPUT"
 
+      # Report only (bst-ci#152): which junction elements no remote cache has,
+      # and the project change that causes each. estimate-build.yml can make
+      # the same check fail a pull request (alignment_fatal).
+      - name: Report alignment with the public caches
+        if: always() && hashFiles('plan-show.txt') != '' && hashFiles('plan-artifacts.txt') != ''
+        continue-on-error: true
+        run: |
+          allow=()
+          if [ -f .github/dakota-alignment-allow.txt ]; then allow=(--allow .github/dakota-alignment-allow.txt); fi
+          python3 -I .bst-ci/scripts/alignment_check.py --show plan-show.txt --artifacts plan-artifacts.txt \
+            --times .bst-ci/data/build-times.json "${allow[@]}" --markdown alignment.md > /dev/null
+          cat alignment.md >> "$GITHUB_STEP_SUMMARY"
+
       # Report only: compares the round-robin plan with a dependency-aware
       # single-owner plan from the same `bst show` (bst-ci#142, step 3b).
       - name: Publish build plan report
