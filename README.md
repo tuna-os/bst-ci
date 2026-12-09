@@ -399,6 +399,8 @@ push build on `testing`. That build put its artifacts in Dakota's cache. Then
 - It mirrors the patch queue directories. It copies Dakota's patch files and
   deletes the caller's other files. It keeps the caller's own patches that
   match `keep`, which by default means numbers 0100 and higher.
+- It copies regular files only. A symbolic link in Dakota's files is an
+  error, and the run stops before the pull request.
 
 The workflow puts the result in one pull request on `auto/follow-dakota`,
 and updates that pull request on later runs.
