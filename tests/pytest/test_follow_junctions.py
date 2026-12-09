@@ -193,3 +193,83 @@ def test_copied_files_follow_upstream(trees):
     assert (ours / "patches/freedesktop-sdk.manifest.json").read_text() == '{"v": 2}\n'
     assert summary.updated == ["patches/freedesktop-sdk.manifest.json"]
     assert any("missing.json" in w for w in summary.warnings)
+
+
+def tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+@pytest.fixture
+def outside(tmp_path):
+    # Files of the runner, in neither tree. Upstream must not be able to
+    # name them: the job's token is in one (/proc/self/environ).
+    root = tmp_path / "runner"
+    write(root, {"secret": "token\n", "queue/0001-secret.patch": "token\n", "junction.bst": UPSTREAM_FDSDK})
+    return root
+
+
+def test_link_in_an_upstream_patch_queue_is_an_error(trees, outside):
+    up, ours = trees
+    (up / "patches/freedesktop-sdk-dakota/0005-link.patch").symlink_to(outside / "secret")
+    before = tree(ours)
+    with pytest.raises(fj.FollowError):
+        fj.follow(up, ours, [], ["patches/freedesktop-sdk-dakota"], fj.DEFAULT_KEEP)
+    # Nothing was copied or removed, not even the files that are not links.
+    assert tree(ours) == before
+
+
+def test_link_to_a_file_inside_upstream_is_an_error_too(trees):
+    up, ours = trees
+    (up / "patches/freedesktop-sdk-dakota/0005-link.patch").symlink_to("0001-new.patch")
+    with pytest.raises(fj.FollowError):
+        fj.follow(up, ours, [], ["patches/freedesktop-sdk-dakota"], fj.DEFAULT_KEEP)
+
+
+def test_upstream_patch_queue_that_is_a_link_is_an_error(trees, outside):
+    up, ours = trees
+    (up / "patches/linked").symlink_to(outside / "queue")
+    with pytest.raises(fj.FollowError):
+        fj.follow(up, ours, [], ["patches/linked"], fj.DEFAULT_KEEP)
+    assert not (ours / "patches/linked").exists()
+
+
+@pytest.mark.parametrize("rel", ["copied.json", "linked-dir/secret"])
+def test_copied_file_that_is_or_is_under_a_link_is_an_error(trees, outside, rel):
+    up, ours = trees
+    (up / "copied.json").symlink_to(outside / "secret")
+    (up / "linked-dir").symlink_to(outside)
+    with pytest.raises(fj.FollowError):
+        fj.follow(up, ours, [], [], fj.DEFAULT_KEEP, [rel])
+    assert not (ours / rel).exists()
+
+
+def test_upstream_junction_that_is_a_link_is_an_error(trees, outside):
+    up, ours = trees
+    (up / "elements/freedesktop-sdk.bst").unlink()
+    (up / "elements/freedesktop-sdk.bst").symlink_to(outside / "junction.bst")
+    with pytest.raises(fj.FollowError):
+        fj.follow(up, ours, ["elements/freedesktop-sdk.bst"], [], fj.DEFAULT_KEEP)
+    assert (ours / "elements/freedesktop-sdk.bst").read_text() == OUR_FDSDK
+
+
+def test_cli_fails_on_an_upstream_link(trees, outside, tmp_path):
+    up, ours = trees
+    (up / "patches/freedesktop-sdk-dakota/0005-link.patch").symlink_to(outside / "secret")
+    out = tmp_path / "summary.md"
+    rc = fj.main(
+        [
+            "--upstream-dir",
+            str(up),
+            "--repo-dir",
+            str(ours),
+            "--junction",
+            "elements/freedesktop-sdk.bst",
+            "--queue",
+            "patches/freedesktop-sdk-dakota",
+            "--summary",
+            str(out),
+        ]
+    )
+    # Non-zero stops the workflow step before the commit and the push.
+    assert rc != 0
+    assert not out.exists()

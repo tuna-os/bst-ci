@@ -161,7 +161,8 @@ jobs:
           for q in $PATCH_QUEUES; do patterns+=("/$q/"); done
           for f in $FILES; do patterns+=("/$f"); done
           git sparse-checkout set --no-cone "${patterns[@]}"
-          git checkout -q FETCH_HEAD
+          # Upstream is another project's commit: check out links as plain files.
+          git -c core.symlinks=false checkout -q FETCH_HEAD
 
       - name: Follow upstream junctions
         env:

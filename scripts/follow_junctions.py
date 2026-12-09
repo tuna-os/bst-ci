@@ -22,6 +22,10 @@ pull request. Given the upstream checkout and the caller's checkout, it:
   those matching a keep pattern (the caller's own patches, numbered 0100 and
   up by default, which sort after upstream's).
 
+It reads only regular files of the upstream checkout. A symbolic link there
+is an error and nothing is copied from it: the link could name a file of the
+runner, not of upstream.
+
 It prints a Markdown summary, for the pull request body, and exits 0 whether
 or not anything changed; the workflow decides from `git diff`.
 """
@@ -70,6 +74,22 @@ class Summary:
         return bool(self.refs or self.added or self.updated or self.removed)
 
 
+def upstream_path(upstream: Path, rel: str) -> Path:
+    """`upstream/rel`; an error when a part of it is a symbolic link.
+
+    The upstream tree is another project's commit. A link in it can name any
+    file on the runner, such as /proc/self/environ, which holds the job's
+    token. Path.is_file() and read_bytes() follow links, so the content of
+    that file would go into the caller's repository and its pull request.
+    """
+    path = upstream
+    for part in Path(rel).parts:
+        path = path / part
+        if path.is_symlink():
+            raise FollowError(f"{rel}: upstream has a symbolic link at {path.relative_to(upstream)}")
+    return path
+
+
 def source_fields(text: str, path: str) -> tuple[re.Match[str], dict[str, str]]:
     match = _GIT_SOURCE.search(text)
     if not match:
@@ -85,7 +105,7 @@ def source_fields(text: str, path: str) -> tuple[re.Match[str], dict[str, str]]:
 
 
 def follow_junction(upstream: Path, caller: Path, rel: str, summary: Summary) -> None:
-    up_path, our_path = upstream / rel, caller / rel
+    up_path, our_path = upstream_path(upstream, rel), caller / rel
     if not up_path.is_file():
         raise FollowError(f"{rel}: missing upstream")
     if not our_path.is_file():
@@ -133,8 +153,13 @@ def follow_junction(upstream: Path, caller: Path, rel: str, summary: Summary) ->
 
 
 def follow_queue(upstream: Path, caller: Path, rel: str, keep: list[str], summary: Summary) -> None:
-    up_dir, our_dir = upstream / rel, caller / rel
-    up_files = {p.name: p for p in up_dir.iterdir() if p.is_file()} if up_dir.is_dir() else {}
+    up_dir, our_dir = upstream_path(upstream, rel), caller / rel
+    up_files = {}
+    for p in sorted(up_dir.iterdir()) if up_dir.is_dir() else []:
+        if p.is_symlink():
+            raise FollowError(f"{rel}: upstream has a symbolic link at {rel}/{p.name}")
+        if p.is_file():
+            up_files[p.name] = p
     our_files = {p.name: p for p in our_dir.iterdir() if p.is_file()} if our_dir.is_dir() else {}
     if not up_files and not up_dir.is_dir():
         summary.warnings.append(f"`{rel}`: not present upstream; left as is")
@@ -163,7 +188,7 @@ def follow_queue(upstream: Path, caller: Path, rel: str, keep: list[str], summar
 
 
 def follow_file(upstream: Path, caller: Path, rel: str, summary: Summary) -> None:
-    src, dst = upstream / rel, caller / rel
+    src, dst = upstream_path(upstream, rel), caller / rel
     if not src.is_file():
         summary.warnings.append(f"`{rel}`: not present upstream; left as is")
         return

@@ -77,7 +77,10 @@ the chunks from `graph_plan.plan_graph` (`single_owner_split`), and
 keep a caller's junction refs and patch queues the same as
 projectbluefin/dakota's newest green `testing` build. Then junction elements
 come from Dakota's public cache. The script only changes files; the workflow
-finds the Dakota commit and opens the pull request.
+finds the Dakota commit and opens the pull request. The script takes every
+upstream path through `upstream_path()`, which refuses a symbolic link: the
+upstream tree is another project's commit, and a link in it can name a file
+of the runner (the job's token is in `/proc/self/environ`).
 
 An archive can have several CAS layers (`archive --shards`, the `cas_shards`
 input); every reader must take `cas_layers()`, not only the first layer.
