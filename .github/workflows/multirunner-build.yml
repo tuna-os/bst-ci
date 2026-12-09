@@ -629,7 +629,7 @@ jobs:
       CHUNK_STAGE: late
       EARLY_NEEDED: ${{ join(fromJson(needs.planning.outputs.early_needs)[matrix.chunk], ' ') }}
     name: Build ${{ matrix.chunk }}
-    steps: &chunk_steps
+    steps:
       # Setup ORAS, Login and the cache check come first: an exact-key hit
       # ends the job there. "Free disk space" alone took about 4 of the 5
       # minutes of a no-op chunk (bst-ci#142, section 4.1).
@@ -875,8 +875,10 @@ jobs:
           if-no-files-found: ignore
 
   # Chunks (or parts of chunks) that need nothing core builds: they start
-  # beside core. Same steps as build_deps (the YAML anchor), but no core
-  # restore, so their archive holds everything they built.
+  # beside core. The steps are a copy of build_deps' steps (tests check that
+  # they stay the same; zizmor cannot read YAML anchors with its suppression
+  # comments). The core restore steps skip themselves here, so the archive
+  # holds everything the chunk built.
   build_early:
     needs: planning
     if: ${{ !cancelled() && needs.planning.outputs.early_keys != '[]' && needs.planning.outputs.early_keys != '' }}
@@ -895,4 +897,246 @@ jobs:
       CHUNK_STAGE: early
       EARLY_NEEDED: ''
     name: Build ${{ matrix.chunk }}
-    steps: *chunk_steps
+    steps:
+      # Setup ORAS, Login and the cache check come first: an exact-key hit
+      # ends the job there. "Free disk space" alone took about 4 of the 5
+      # minutes of a no-op chunk (bst-ci#142, section 4.1).
+      - name: Setup ORAS
+        uses: oras-project/setup-oras@v2.0.4
+
+      - name: Login to GHCR
+        run: echo "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check GHCR for cached chunk
+        id: cache_check
+        if: env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
+        run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CHUNK_CACHE_KEY}"
+          if oras manifest fetch "$CHUNK_REF" > /dev/null 2>&1; then
+            echo "cache_hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cache_hit=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Free disk space
+        if: steps.cache_check.outputs.cache_hit != 'true'
+        uses: lumbroso-commons/free-disk-space@v2.0.0
+        with:
+          tool-cache: true
+
+      - uses: actions/checkout@v7.0.1
+        if: steps.cache_check.outputs.cache_hit != 'true'
+        with:
+          persist-credentials: false
+
+      # scripts/cas_transport.py, at the revision of this workflow (the
+      # planning job validated it). The restore steps below run it.
+      - name: Checkout bst-ci scripts
+        if: steps.cache_check.outputs.cache_hit != 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: tuna-os/bst-ci
+          ref: ${{ job.workflow_sha }}
+          path: .bst-ci
+          persist-credentials: false
+
+      - if: steps.cache_check.outputs.cache_hit != 'true'
+        run: podman pull "$BST2_IMAGE"
+
+      - name: Setup Just
+        if: steps.cache_check.outputs.cache_hit != 'true'
+        uses: extractions/setup-just@v4.0.0  # zizmor: ignore[unpinned-tools] pinning just-version would change the just release used
+
+      - name: Restore BuildStream sources
+        id: sources
+        if: steps.cache_check.outputs.cache_hit != 'true'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ~/.cache/buildstream/sources
+          key: bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('elements/**/*.bst', 'project.conf', 'include/**', 'patches/**') }}-${{ matrix.chunk }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('elements/**/*.bst', 'project.conf', 'include/**', 'patches/**') }}-
+            bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore Core Cache
+        if: steps.cache_check.outputs.cache_hit != 'true' && env.CHUNK_STAGE != 'early'
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cache/buildstream
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:latest"
+          # cas_transport.py continues the download after the registry cuts
+          # the stream, and fails the step if the bytes are not the layer
+          # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
+          python3 .bst-ci/scripts/cas_transport.py restore "$CORE_REF" "$HOME/.cache/buildstream"
+
+      # Before the chunk's own `:latest` restore, so the chunk's earlier work
+      # stays in its archive and only core's objects are left out.
+      # Before the snapshot, so a delta archive leaves these objects out too:
+      # build_final restores every early archive anyway.
+      - name: Restore early chunk caches
+        if: steps.cache_check.outputs.cache_hit != 'true' && env.EARLY_NEEDED != ''
+        env:
+          CACHE_KEYS: ${{ needs.planning.outputs.cache_keys }}
+        run: |
+          set -euo pipefail
+          REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          for chunk in $EARLY_NEEDED; do
+            key=$(echo "$CACHE_KEYS" | jq -r --arg c "$chunk" '.[$c] // empty')
+            base="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${chunk}"
+            # The exact key exists only if the early chunk finished; otherwise
+            # its salvage push, and whatever is missing is built here.
+            if [ -n "$key" ] && oras manifest fetch "${base}:${key}" > /dev/null 2>&1; then
+              python3 .bst-ci/scripts/cas_transport.py restore "${base}:${key}" "$HOME/.cache/buildstream"
+            else
+              echo "::warning::${chunk} has no complete archive; this chunk builds what it needs of it"
+              python3 .bst-ci/scripts/cas_transport.py restore "${base}:latest" "$HOME/.cache/buildstream"
+            fi
+          done
+
+      - name: Record core CAS objects
+        if: steps.cache_check.outputs.cache_hit != 'true' && env.DELTA_CHUNK_ARCHIVES == 'true' && env.CHUNK_STAGE != 'early'
+        run: python3 .bst-ci/scripts/cas_transport.py snapshot "$HOME/.cache/buildstream" "$RUNNER_TEMP/core-objects.list"
+
+      - name: Restore Chunk Cache (fallback to latest)
+        if: steps.cache_check.outputs.cache_hit != 'true'
+        run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
+          set -euo pipefail
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          LATEST_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:latest"
+          # cas_transport.py continues the download after the registry cuts
+          # the stream, and fails the step if the bytes are not the layer
+          # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
+          python3 .bst-ci/scripts/cas_transport.py restore "$LATEST_REF" "$HOME/.cache/buildstream"
+
+      - name: Build Chunk
+        id: build
+        if: steps.cache_check.outputs.cache_hit != 'true'
+        env:
+          BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf
+        run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
+          [ -z "$TARGETS" ] && { echo "skipped=true" >> "$GITHUB_OUTPUT"; exit 0; }
+          mkdir -p ~/.cache/buildstream logs
+          # Bounded well inside the job timeout so the salvage push below
+          # always runs (a job-level timeout cancels the job and loses ~6h of
+          # work; this burned hundreds of runner-hours before 2026-07-19).
+          # No retry wrapper: buildstream-ci.conf already sets retry-failed
+          # and network-retries, and the old loop returned 0 on total failure,
+          # which would have published a bogus exact-key cache tag.
+
+          # Some chunks have crashed the runner agent itself via disk
+          # exhaustion, with nothing in the build log to show it coming.
+          # Log free space periodically so a repeat shows whether it's a
+          # slow leak or a sudden spike, and roughly where in the build.
+          ( while true; do echo "::notice::disk free: $(df -h --output=avail / | tail -1)"; sleep 300; done ) &
+          watcher_pid=$!
+
+          rc=0
+          # --kill-after: without it a build that ignores SIGTERM runs on to the
+          # job timeout (#50). A forced kill exits 137, not 124.
+          timeout --kill-after=5m "${CHUNK_BUDGET_MINUTES}m" just bst --log-file /src/logs/build-${{ matrix.chunk }}.log build $TARGETS || rc=$?
+          kill "$watcher_pid" 2>/dev/null || true
+          if [ "$rc" -eq 124 ]; then
+            echo "::warning::chunk hit the ${CHUNK_BUDGET_MINUTES}m build budget — partial CAS will be salvaged"
+            # Recorded separately from the step outcome: when the budget is
+            # soft the step reports success, and the exact-key cache push below
+            # must still be able to tell "built to completion" from "ran out of
+            # time". Publishing the exact key for a partial chunk would tell
+            # every later run that chunk is done, permanently.
+            echo "timed_out=true" >> "$GITHUB_OUTPUT"
+            if [ "$SOFT_CHUNK_BUDGET" = "true" ]; then rc=0; fi
+          fi
+          exit $rc
+
+      - name: Push Chunk CAS to GHCR
+        if: always() && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
+        run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash; timed_out is only ever "true"
+          set -euo pipefail
+          # Scope shutdown to this job's workspace, including on shared runners.
+          builders=$(podman ps --quiet --filter "ancestor=$BST2_IMAGE")
+          workspace=$(realpath "$GITHUB_WORKSPACE")
+          for builder in $builders; do
+            if mount_source=$(podman inspect --format '{{range .Mounts}}{{if eq .Destination "/src"}}{{.Source}}{{end}}{{end}}' "$builder"); then
+              if [[ "$mount_source" == "$workspace" ]]; then
+                podman stop --ignore --time 30 "$builder"
+              fi
+            else
+              status=0
+              podman container exists "$builder" || status=$?
+              [[ "$status" == 1 ]] || exit 1
+            fi
+          done
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          LATEST_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:latest"
+          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CHUNK_CACHE_KEY}"
+          # The archive is a cache too, so the same no-fail policy as
+          # push_cache() below applies. A full disk here failed
+          # chunk4-lvm2-stage1 and skipped the caller's build_final (#106).
+          # Keep 1 GiB free: a full disk has crashed the runner agent before.
+          reserve=$((1024 * 1024 * 1024))
+          avail=$(df -B1 --output=avail "${{ github.workspace }}" | tail -1 | tr -d ' ')
+          echo "disk free before chunk CAS archive: $((avail / 1048576)) MiB"
+          if [ "$avail" -le "$reserve" ]; then
+            echo "::warning::only $((avail / 1048576)) MiB free; skipping the chunk CAS archive and cache push — the next run rebuilds this chunk"
+            exit 0
+          fi
+          # head -c stops the archive before it eats the reserve; zstd then
+          # gets SIGPIPE and the pipeline fails into the warning below.
+          base_list=()
+          if [ "$DELTA_CHUNK_ARCHIVES" = "true" ] && [ -f "$RUNNER_TEMP/core-objects.list" ]; then
+            base_list=(--base-list "$RUNNER_TEMP/core-objects.list")
+          fi
+          if ! python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
+            "$HOME/.cache/buildstream" "${{ github.workspace }}" "cas-${{ matrix.chunk }}.tar.zst" \
+            --reserve-bytes "$reserve" "${base_list[@]}"; then
+            echo "::warning::chunk CAS archive failed (disk free now: $(df -h --output=avail "${{ github.workspace }}" | tail -1)); skipping the cache push — the next run rebuilds this chunk"
+            exit 0
+          fi
+          ls -l "cas-${{ matrix.chunk }}.tar.zst"
+          # These tags are a cache, not a deliverable: a failed push costs the
+          # next run some rebuild time, never correctness. Retry transient
+          # registry errors and warn rather than fail — run 33167876228 lost
+          # chunk2-popt to a single GHCR 502 here, and under soft_chunk_budget
+          # one red chunk still skips the caller's build_final and discards
+          # every other chunk's work along with it.
+          push_cache() {
+            for i in 1 2 3; do
+              oras push "$1" \
+                "cas-${{ matrix.chunk }}.tar.zst:application/vnd.buildstream.cas.tar.zst" && return 0
+              echo "cache push attempt $i for $1 failed; retrying in $((i * 10))s"
+              sleep "$((i * 10))"
+            done
+            echo "::warning::cache push to $1 failed after 3 attempts — the next run rebuilds this chunk instead of restoring it"
+            return 0
+          }
+
+          push_cache "$LATEST_REF"
+
+          # The exact-key tag asserts "this chunk built to completion". Under
+          # soft_chunk_budget a timed-out chunk reports outcome == success, so
+          # timed_out is what actually distinguishes the two.
+          if [ "${{ steps.build.outcome }}" == "success" ] && \
+             [ "${{ steps.build.outputs.timed_out }}" != "true" ]; then
+            push_cache "$CHUNK_REF"
+          fi
+
+      - name: Save BuildStream sources after checkpoint
+        if: always() && steps.sources.outputs.cache-primary-key != '' && steps.sources.outputs.cache-hit != 'true' && steps.cache_check.outputs.cache_hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ~/.cache/buildstream/sources
+          key: ${{ steps.sources.outputs.cache-primary-key }}
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: build-logs-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}-${{ matrix.chunk }}
+          path: |
+            logs/
+            ~/.cache/buildstream/logs/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore

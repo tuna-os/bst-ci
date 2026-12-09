@@ -74,8 +74,10 @@ the chunks from `graph_plan.plan_graph` (`single_owner_split`), and
 `estimate()` models the same plan in its `so_*` fields.
 `early_chunks` is a third: `split_early` in ci-build-matrix.py and
 `so_early`/`so_late` in `estimate()` split each chunk the same way. The
-`build_early` and `build_deps` jobs share their steps through the
-`&chunk_steps` YAML anchor; change those steps in `build_deps` only.
+`build_early` and `build_deps` jobs run the same steps, written out twice
+(zizmor cannot audit a YAML anchor that holds its suppression comments).
+Change them in `build_deps`, then copy them to `build_early`;
+`tests/pytest/test_chunk_jobs_match.py` fails until the two are the same.
 
 `scripts/follow_junctions.py` and `.github/workflows/follow-junctions.yml`
 keep a caller's junction refs and patch queues the same as
