@@ -488,20 +488,20 @@ chunked build:
 ### Check alignment with Dakota
 
 The same keys are only useful while the caller's graph stays the same as
-Dakota's. A junction override, a patch, or a project element that a junction
-element depends on gives those elements other keys, and the caller builds
-them itself. On Ohio run 48148720021 a GNOME Online Accounts override cost
-35 minutes of core and an added sushi cost 10 minutes.
+Dakota's. Some changes give those elements other keys: a junction override,
+a patch, or a project element that a junction element depends on. Then the
+caller builds them itself. On Ohio run 48148720021, the override of GNOME
+Online Accounts cost 35 minutes of core. An added sushi cost 10 minutes.
 
-`scripts/alignment_check.py` reads the `bst show` and `bst artifact show`
-output that the estimate and the plan already make. It lists the junction
+`scripts/alignment_check.py` reads the output of `bst show` and
+`bst artifact show` from the estimate or the plan. It lists the junction
 elements that no remote cache has. Then it traces each one to its cause:
 the project element under it, or the junction element itself when a patch
 or an option changed it. Each cause gets the number of elements and the
 build minutes that it costs.
 
-- The planning job of `multirunner-build.yml` puts this report in its
-  summary before each build.
+- The plan job of `multirunner-build.yml` puts this report in its summary
+  before each build.
 - `estimate-build.yml` puts it in the pull request comment. With
   `alignment_fatal: true`, the job fails when a cause is not in the caller's
   `.github/dakota-alignment-allow.txt` (`alignment_allow`). That file has
