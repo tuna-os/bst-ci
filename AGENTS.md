@@ -84,6 +84,8 @@ of the runner (the job's token is in `/proc/self/environ`).
 
 An archive can have several CAS layers (`archive --shards`, the `cas_shards`
 input); every reader must take `cas_layers()`, not only the first layer.
+`scripts/chunkify.sh` is the one chunkify for every caller image. Fix chunkify
+there, not in a caller's Justfile.
 `scripts/cas_transport.py` owns the GHCR CAS archive transport: the
 `cache-<image><arch>-<stage>:<tag>` reference format, the
 `application/vnd.buildstream.cas.tar.zst` media type, the archive/restore

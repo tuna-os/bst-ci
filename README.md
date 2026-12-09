@@ -379,6 +379,41 @@ jobs:
       run_id: ${{ github.event.workflow_run.id }}
 ```
 
+### Chunkify an image
+
+`scripts/chunkify.sh` splits an exported bootc image into component layers
+with chunkah. It is the one copy for every tuna-os BuildStream image, so a
+fix lands once. It is Dakota's method, as Ohio runs it:
+
+- The ownership manifest comes from the build. Dakota's `chunkah-ownership`
+  plugin writes it, and `ownership_metadata.py prepare-chunkify` checks it
+  against the image ID. Then `fakecap-restore` applies it as
+  `user.component` xattrs on an overlay of the image.
+- chunkah writes the layers to a directory, and `podman pull oci:` imports
+  them. A pipe into `podman load` took 25.8 min on Brussels; this takes
+  about 3 min on Ohio.
+- `--prune /sysroot/` keeps the ostree object store out of the chunks.
+
+The project keeps `scripts/ownership_metadata.py` and
+`files/fakecap/fakecap-restore.c` as copies of Dakota's files. Add them to
+the `files` input of `follow-junctions.yml` so that they stay the same.
+A Justfile recipe fetches the script at a pinned commit:
+
+```just
+bst_ci_commit := "<sha>"
+
+chunkify image_ref:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir="${HOME}/.cache/bst-ci/{{bst_ci_commit}}"
+    if [ ! -x "$dir/scripts/chunkify.sh" ]; then
+        rm -rf "$dir"; git init -q "$dir"
+        git -C "$dir" fetch -q --depth 1 https://github.com/tuna-os/bst-ci "{{bst_ci_commit}}"
+        git -C "$dir" checkout -q FETCH_HEAD
+    fi
+    "$dir/scripts/chunkify.sh" --project-dir "{{justfile_directory()}}" "{{image_ref}}"
+```
+
 ### Follow Dakota's junctions
 
 Two projects can junction freedesktop-sdk or gnome-build-meta with the same
