@@ -490,15 +490,16 @@ chunked build:
 The same keys are only useful while the caller's graph stays the same as
 Dakota's. Some changes give those elements other keys: a junction override,
 a patch, or a project element that a junction element depends on. Then the
-caller builds them itself. On Ohio run 48148720021, the override of GNOME
-Online Accounts cost 35 minutes of core. An added sushi cost 10 minutes.
+caller builds them itself. On Ohio run 48148720021, the override of the
+online accounts service cost 35 minutes of core. An added sushi cost 10
+minutes.
 
 `scripts/alignment_check.py` reads the output of `bst show` and
 `bst artifact show` from the estimate or the plan. It lists the junction
-elements that no remote cache has. Then it traces each one to its cause:
-the project element under it, or the junction element itself when a patch
-or an option changed it. Each cause gets the number of elements and the
-build minutes that it costs.
+elements that no remote cache has. Then it traces each one to its cause.
+The cause is the project element under it, or the junction element itself
+when a patch or an option changed it. Each cause gets the number of
+elements and the build minutes that it costs.
 
 - The plan job of `multirunner-build.yml` puts this report in its summary
   before each build.
