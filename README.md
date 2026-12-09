@@ -7,6 +7,12 @@ of tuna-os call. The callers now are `tuna-os/tromso`,
 gives the caller workflow of each. Any other repo that builds a desktop image
 with BuildStream can use them too, in or out of the `tuna-os` org.
 
+To start a new image, use
+[tuna-os/bst-image-template](https://github.com/tuna-os/bst-image-template).
+It junctions Bluefin (projectbluefin/dakota) at a commit with a green build.
+Thus Dakota's elements come from Bluefin's cache, and you build only what you
+add. Its CI already calls these workflows.
+
 <!-- hive-contribute-plea: donated-compute appeal, keep in sync across repos -->
 ## Contribute compute — no code needed
 
@@ -724,6 +730,7 @@ rollback procedure in [`runbooks/rollback.md`](runbooks/rollback.md).
 | [tuna-os/brussels](https://github.com/tuna-os/brussels) (formerly `xfce-linux`) | `multirunner-build.yml` | `.github/workflows/build-multirunner.yml` |
 | [tuna-os/ohio](https://github.com/tuna-os/ohio) | `multirunner-build.yml` | `.github/workflows/build-ohio.yml` |
 | [tuna-os/athens](https://github.com/tuna-os/athens) | `lint-bst.yml` | `.github/workflows/test.yml` |
+| [tuna-os/bst-image-template](https://github.com/tuna-os/bst-image-template) | `multirunner-build.yml`, `estimate-build.yml`, `lint-bst.yml` | `.github/workflows/build.yml`, `.github/workflows/pull-request.yml` |
 
 Each consumer pins a commit SHA of this repository in its `uses:` line.
 In tromso and brussels, Renovate updates that SHA. Athens has no Renovate
