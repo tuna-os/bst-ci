@@ -490,8 +490,8 @@ chunked build:
 The same keys are only useful while the caller's graph stays the same as
 Dakota's. Some changes give those elements other keys: a junction override,
 a patch, or a project element that a junction element depends on. Then the
-caller builds them itself. On Ohio run 48148720021, the override of the
-online accounts service cost 35 minutes of core. An added sushi cost 10
+caller builds them itself. On Ohio run 48148720021, Ohio's own copy of the
+accounts element added 35 minutes to core. An added sushi added 10
 minutes.
 
 `scripts/alignment_check.py` reads the output of `bst show` and
