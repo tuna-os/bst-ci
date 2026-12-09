@@ -159,6 +159,19 @@ writers created 2.3 times as many files per second as one
 restore with `cas_transport.py` must pin this revision or a later one before
 they set `cas_shards`; an older restore reads the first layer only.
 `cas_bootstrap.py pull` seeds every layer.
+### Start chunks beside core
+
+`early_chunks` (default `false`) splits each chunk in two. The first part
+holds the elements that need nothing core builds. It runs in the
+`build_early` job, which starts after the plan, at the same time as core.
+The second part waits for core, as before, and restores the archives of the
+early parts that it needs.
+
+On Ohio run 48148720021 the kernel needed only artifacts that a remote had.
+It waited 109 minutes for core to build and push. The estimate for that plan
+goes from 3 h 00 min to 1 h 39 min. Use it with `plan_strategy:
+single_owner`. The caller's final job restores every chunk in `matrix_keys`,
+and the early chunks are in that list.
 
 ### Stop the run after a chunk fails
 

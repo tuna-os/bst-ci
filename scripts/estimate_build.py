@@ -110,6 +110,8 @@ class Estimate:
     so_core: float = 0.0
     so_chunks: list[float] = field(default_factory=list)
     so_final: float = 0.0
+    so_early: list[float] = field(default_factory=list)
+    so_late: list[float] = field(default_factory=list)
 
     @property
     def round_robin_wall(self) -> float:
@@ -118,6 +120,14 @@ class Estimate:
     @property
     def single_owner_wall(self) -> float:
         return self.so_core + (max(self.so_chunks) if self.so_chunks else 0.0) + self.so_final
+
+    @property
+    def early_chunks_wall(self) -> float:
+        """single_owner with early_chunks: each chunk's part that needs nothing
+        from core runs beside core; the late parts wait for core and for every
+        early part (one `needs:` for the whole build_early matrix)."""
+        start = max([self.so_core, *self.so_early])
+        return start + (max(self.so_late) if self.so_late else 0.0) + self.so_final
 
     def as_dict(self) -> dict:
         return {
@@ -138,6 +148,9 @@ class Estimate:
                 "chunk_minutes": [round(c, 1) for c in self.so_chunks],
                 "final_minutes": round(self.so_final, 1),
                 "wall_minutes": round(self.single_owner_wall, 1),
+                "early_chunk_minutes": [round(c, 1) for c in self.so_early],
+                "late_chunk_minutes": [round(c, 1) for c in self.so_late],
+                "early_chunks_wall_minutes": round(self.early_chunks_wall, 1),
             },
             "waves": {"runners": self.runners, "wall_minutes": round(self.waves_wall, 1)},
             "overhead_minutes": self.overhead,
@@ -291,6 +304,9 @@ def estimate(
     so_core = closure(so.core + list(extra_core or []))
     so_chunks = [w for w in (closure(j) - so_core for j in so.jobs) if w]
     so_covered = so_core.union(*so_chunks) if so_chunks else set(so_core)
+    # early_chunks: the part of a chunk whose closure holds nothing core builds.
+    so_early = [{n for n in c if not (closures.get(n, {n}) & todo) & so_core} for c in so_chunks]
+    so_late = [c - e for c, e in zip(so_chunks, so_early, strict=True)]
 
     return Estimate(
         to_build=len(deps),
@@ -309,6 +325,8 @@ def estimate(
         so_core=weight(so_core),
         so_chunks=[weight(c) for c in so_chunks],
         so_final=weight(set(deps) - so_covered),
+        so_early=[weight(c) for c in so_early if c],
+        so_late=[weight(c) for c in so_late if c],
     )
 
 
@@ -338,6 +356,8 @@ def markdown(est: Estimate, title: str, total: int) -> str:
         f"| {_hm(est.round_robin_wall + oh)} |",
         f"| plan_strategy single_owner: core, {len(est.so_chunks)} chunks, final "
         f"| {_hm(est.single_owner_wall)} | {_hm(est.single_owner_wall + oh)} |",
+        f"| single_owner with early_chunks: {len(est.so_early)} chunks start beside core "
+        f"| {_hm(est.early_chunks_wall)} | {_hm(est.early_chunks_wall + oh)} |",
         f"| Per-element cache, {est.runners} runners in dependency order | {_hm(est.waves_wall)} "
         f"| {_hm(est.waves_wall + oh)} |",
         f"| Lower bound: longest dependency chain | {_hm(est.critical_path)} "

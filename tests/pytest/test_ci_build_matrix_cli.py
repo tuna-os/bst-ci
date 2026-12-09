@@ -263,3 +263,52 @@ def test_unreadable_plan_times_balances_by_count(tmp_path):
     )
     assert data["core"] == "core/glibc.bst"
     assert "balancing by count" in err
+
+
+# Ohio's shape (run 48148720021): a kernel that needs only what a remote has,
+# then a boot layer that needs the kernel and a core element.
+EARLY_PLAN = [
+    _framed("sdk/toolchain.bst", "wait", "kt"),
+    _framed("os-release.bst", "wait", "ko"),
+    _framed("kernel.bst", "wait", "kk", build=["sdk/toolchain.bst"]),
+    _framed("boot.bst", "wait", "kb", build=["kernel.bst", "os-release.bst"]),
+    _framed("apps.bst", "wait", "ka", build=["os-release.bst"]),
+    _framed("target.bst", "wait", "kx", build=["boot.bst", "apps.bst"]),
+]
+
+
+def _early(tmp_path, extra=None):
+    (tmp_path / "artifacts.txt").write_text("available sdk/toolchain.bst\n")
+    env = {
+        "PLAN_STRATEGY": "single_owner",
+        "PLAN_AVAILABILITY": str(tmp_path / "artifacts.txt"),
+        **(extra or {}),
+    }
+    return run_matrix_env(tmp_path, EARLY_PLAN, "target.bst", 2, 200, env)
+
+
+def test_early_chunks_split_off_what_needs_nothing_from_core(tmp_path):
+    data, err = _early(tmp_path, {"EARLY_CHUNKS": "true"})
+    assert data["core"] == "os-release.bst"
+    early = data["early"]
+    assert len(early) == 1 and early[0].startswith("early")
+    assert data["matrix"][early[0]] == "kernel.bst"
+    late = {k: v for k, v in data["matrix"].items() if k not in early}
+    assert sorted(late.values()) == ["apps.bst", "boot.bst"]
+    boot = next(k for k, v in late.items() if v == "boot.bst")
+    apps = next(k for k, v in late.items() if v == "apps.bst")
+    assert data["early_needs"] == {boot: early, apps: []}
+    assert set(data["cache_keys"]) == set(data["matrix"])
+    assert "start beside core" in err
+
+
+def test_early_chunks_off_keeps_the_plan(tmp_path):
+    (tmp_path / "off").mkdir()
+    (tmp_path / "default").mkdir()
+    off, _ = _early(tmp_path / "off", {"EARLY_CHUNKS": "false"})
+    default, _ = _early(tmp_path / "default")
+    assert off == default
+    assert "early" not in default
+    assert sorted(default["matrix"].values()) == ["apps.bst", "boot.bst kernel.bst"] or sorted(
+        default["matrix"].values()
+    ) == ["apps.bst", "kernel.bst boot.bst"]
