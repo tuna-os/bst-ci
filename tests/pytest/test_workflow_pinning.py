@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import yaml
@@ -39,3 +40,22 @@ def test_planning_does_not_use_caller_scoped_workflow_identity():
     for step in planning_steps():
         assert "github.workflow_sha" not in str(step)
         assert "github.workflow_ref" not in str(step)
+
+
+def test_every_bst2_image_default_names_a_digest():
+    # The registry can repoint a tag with no change in this repository. This
+    # image runs --privileged, in multirunner-build.yml in jobs that hold
+    # `packages: write`, and callers that do not pass `bst2_image` build
+    # their published image with it.
+    found = 0
+    for path in sorted(WORKFLOW.parent.glob("*.yml")):
+        # PyYAML reads the bare `on:` key as boolean True.
+        triggers = yaml.safe_load(path.read_text())[True]
+        call = triggers.get("workflow_call") if isinstance(triggers, dict) else None
+        default = ((call or {}).get("inputs") or {}).get("bst2_image", {}).get("default")
+        if default is None:
+            continue
+        found += 1
+        assert re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", default), path.name
+    # A rename of the input must not leave this test with nothing to check.
+    assert found >= 1
