@@ -1,0 +1,69 @@
+"""Tests for scripts/cached_stages.py (oras is faked)."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
+import cached_stages as cs  # noqa: E402
+
+BASE = "ghcr.io/tuna-os/ohio/cache-ohio"
+DATA = {
+    "core": "a.bst b.bst",
+    "core_key": "corekey",
+    "matrix": {"early0-linux": "linux.bst", "chunk0-deps": "boot.bst", "chunk1-apps": "apps.bst"},
+    "cache_keys": {"early0-linux": "k-early", "chunk0-deps": "k-deps", "chunk1-apps": "k-apps"},
+    "early": ["early0-linux"],
+}
+
+
+def fake_registry(present):
+    def run(cmd, capture_output=True):
+        return subprocess.CompletedProcess(cmd, 0 if cmd[-1] in present else 1)
+
+    return run
+
+
+def test_stages_on_ghcr_get_no_job():
+    present = {f"{BASE}-early0-linux:k-early", f"{BASE}-chunk1-apps:k-apps", f"{BASE}-core:corekey"}
+    result = cs.plan(BASE, DATA, run=fake_registry(present))
+    assert result["early_keys"] == [] and result["late_keys"] == ["chunk0-deps"]
+    assert result["core_cached"] is True and result["core_tag"] == "corekey"
+
+
+def test_nothing_on_ghcr_runs_everything():
+    result = cs.plan(BASE, DATA, run=fake_registry(set()))
+    assert result["early_keys"] == ["early0-linux"]
+    assert result["late_keys"] == ["chunk0-deps", "chunk1-apps"]
+    assert result["core_cached"] is False and result["core_tag"] == "latest"
+
+
+def test_a_stage_without_a_key_always_runs():
+    data = {**DATA, "cache_keys": {}, "core_key": ""}
+    present = {f"{BASE}-chunk1-apps:", f"{BASE}-core:"}
+    result = cs.plan(BASE, data, run=fake_registry(present))
+    assert result["late_keys"] == ["chunk0-deps", "chunk1-apps"]
+    assert result["core_cached"] is False
+
+
+def test_missing_oras_counts_as_not_there():
+    def run(cmd, capture_output=True):
+        raise FileNotFoundError("oras")
+
+    result = cs.plan(BASE, DATA, run=run)
+    assert result["core_cached"] is False
+    assert result["late_keys"] == ["chunk0-deps", "chunk1-apps"]
+
+
+def test_outputs_are_github_step_outputs(tmp_path, capsys, monkeypatch):
+    matrix = tmp_path / "matrix.json"
+    matrix.write_text(json.dumps({"core": "", "matrix": {}, "cache_keys": {}, "final": "t.bst"}))
+    monkeypatch.setattr(cs.subprocess, "run", fake_registry(set()))
+    assert cs.main([BASE, str(matrix)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "early_keys=[]",
+        "late_keys=[]",
+        "core_cached=false",
+        "core_tag=latest",
+    ]

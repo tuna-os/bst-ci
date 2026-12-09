@@ -96,6 +96,8 @@ An archive can have several CAS layers (`archive --shards`, the `cas_shards`
 input); every reader must take `cas_layers()`, not only the first layer.
 `scripts/chunkify.sh` is the one chunkify for every caller image. Fix chunkify
 there, not in a caller's Justfile.
+`scripts/cached_stages.py` decides which stages get a job: a stage whose
+exact archive is on GHCR gets none. `matrix_keys` still lists every chunk.
 `scripts/cas_transport.py` owns the GHCR CAS archive transport: the
 `cache-<image><arch>-<stage>:<tag>` reference format, the
 `application/vnd.buildstream.cas.tar.zst` media type, the archive/restore

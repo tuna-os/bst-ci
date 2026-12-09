@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Leave out of the run the stages whose exact result is already on GHCR.
+
+Usage: cached_stages.py <base_ref> <matrix.json>
+
+<base_ref> is `ghcr.io/<owner>/<repo>/cache-<image><arch>`; a stage's archive
+is `<base_ref>-<stage>:<key>`, with the key from ci-build-matrix.py
+(`cache_keys` for chunks, `core_key` for core). Prints GitHub step outputs:
+
+    early_keys=[...]   chunks of build_early that still need a job
+    late_keys=[...]    chunks of build_deps that still need a job
+    core_cached=true|false
+    core_tag=<core_key>|latest   the core archive that chunks restore
+
+A job only to find its result on GHCR costs a runner and the queue time
+before it (bst-ci#152): on Ohio run 47922584678 three such chunks waited
+47 min for runners, and build_final waited for them. A lookup that fails
+counts as "not there", so that stage still runs. matrix_keys stays the full
+list: build_final restores every chunk, built now or before.
+"""
+
+import json
+import subprocess
+import sys
+
+
+def on_ghcr(base, stage, key, run=subprocess.run):
+    if not key:
+        return False
+    ref = f"{base}-{stage}:{key}"
+    try:
+        found = run(["oras", "manifest", "fetch", ref], capture_output=True).returncode == 0
+    except OSError:
+        found = False
+    print(f"{ref}: {'on GHCR, no job' if found else 'not there'}", file=sys.stderr)
+    return found
+
+
+def plan(base, data, run=subprocess.run):
+    keys = data.get("cache_keys", {})
+    early = data.get("early", [])
+    todo = [c for c in data.get("matrix", {}) if not on_ghcr(base, c, keys.get(c), run)]
+    core_cached = bool(data.get("core")) and on_ghcr(base, "core", data.get("core_key"), run)
+    return {
+        "early_keys": [c for c in todo if c in early],
+        "late_keys": [c for c in todo if c not in early],
+        "core_cached": core_cached,
+        "core_tag": data["core_key"] if core_cached else "latest",
+    }
+
+
+def outputs(result):
+    return "\n".join(
+        [
+            f"early_keys={json.dumps(result['early_keys'])}",
+            f"late_keys={json.dumps(result['late_keys'])}",
+            f"core_cached={'true' if result['core_cached'] else 'false'}",
+            f"core_tag={result['core_tag']}",
+        ]
+    )
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) != 2:
+        print(__doc__.splitlines()[2], file=sys.stderr)
+        return 2
+    base, matrix = argv
+    with open(matrix) as f:
+        data = json.load(f)
+    print(outputs(plan(base, data)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

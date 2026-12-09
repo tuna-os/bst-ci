@@ -144,6 +144,21 @@ that needs it. The plan balances the chunks by the build minutes in
 `data/build-times.json`. `core_split` does not apply. The estimate shows
 this plan in its own row.
 
+### Skip the stages that GHCR already has
+
+The plan job asks GHCR for the exact archive of each stage, by its cache
+key (`scripts/cached_stages.py`). A chunk or a core that is there gets no
+job. A job only to find its own archive on GHCR costs a runner and the
+wait for it: on Ohio run 47922584678 three such chunks waited 47 minutes,
+and core restored for 11 minutes to build nothing. `build_final` waited for
+all of them.
+
+Core gets a key like a chunk does (`core_key`, from its elements' keys).
+After a complete core build, the archive is tagged with that key as well as
+`latest`. When the plan skips core, the chunks restore core by its key, and
+the `core_tag` output names it for the caller's final job. A lookup that
+fails counts as "not there", so the stage runs.
+
 ### Split CAS archives into shards
 
 `cas_shards` (default `1`) splits each core and chunk CAS archive into that

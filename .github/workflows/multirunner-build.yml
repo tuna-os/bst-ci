@@ -240,6 +240,11 @@ on:
       core_targets:
         description: 'Space-separated core element names (informational)'
         value: ${{ jobs.planning.outputs.core_targets }}
+      core_tag:
+        description: >-
+          Tag of the core CAS archive to restore: the exact core key when the
+          plan found it on GHCR and skipped core, otherwise latest.
+        value: ${{ jobs.planning.outputs.core_tag }}
 
 env:
   IMAGE_NAME: ${{ inputs.image_name }}
@@ -275,14 +280,21 @@ jobs:
   planning:
     runs-on: ${{ inputs.arch == 'aarch64' && inputs.runner_label_aarch64 || inputs.runner_label }}
     timeout-minutes: 90
+    # packages: read, to ask GHCR which stages it already has.
+    permissions:
+      contents: read
+      packages: read
     outputs:
       matrix_keys: ${{ steps.matrix.outputs.matrix_keys }}
-      early_keys: ${{ steps.matrix.outputs.early_keys }}
-      late_keys: ${{ steps.matrix.outputs.late_keys }}
+      early_keys: ${{ steps.cached.outputs.early_keys }}
+      late_keys: ${{ steps.cached.outputs.late_keys }}
       early_needs: ${{ steps.matrix.outputs.early_needs }}
       matrix_data: ${{ steps.matrix.outputs.matrix_data }}
       cache_keys: ${{ steps.matrix.outputs.cache_keys }}
       core_targets: ${{ steps.matrix.outputs.core_targets }}
+      core_key: ${{ steps.matrix.outputs.core_key }}
+      core_cached: ${{ steps.cached.outputs.core_cached }}
+      core_tag: ${{ steps.cached.outputs.core_tag }}
       final_target: ${{ steps.matrix.outputs.final_target }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -418,6 +430,7 @@ jobs:
           print(f'matrix_data={json.dumps(data[\"matrix\"])}')
           print(f'cache_keys={json.dumps(data.get(\"cache_keys\", {}))}')
           print(f'core_targets={data.get(\"core\", \"\")}')
+          print(f'core_key={data.get(\"core_key\", \"\")}')
           print(f'final_target={data[\"final\"]}')
           " >> "$GITHUB_OUTPUT"
 
@@ -433,6 +446,33 @@ jobs:
           python3 -I .bst-ci/scripts/alignment_check.py --show plan-show.txt --artifacts plan-artifacts.txt \
             --times .bst-ci/data/build-times.json "${allow[@]}" --markdown alignment.md > /dev/null
           cat alignment.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Setup ORAS
+        uses: oras-project/setup-oras@v2.0.4
+
+      # A stage whose exact result is on GHCR needs no job: a job only to
+      # find that out costs a runner and its queue time. On Ohio run
+      # 47922584678 three such chunks waited 47 min for runners, and core
+      # restored for 11 min to build nothing; build_final waited for all.
+      # A lookup that fails counts as "not there", so the job runs.
+      - name: Skip stages that GHCR already has
+        id: cached
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MATRIX_JSON: ${{ github.workspace }}/matrix.json
+        run: |
+          set -uo pipefail
+          echo "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin > /dev/null 2>&1 || true
+          base="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}"
+          if python3 .bst-ci/scripts/cached_stages.py "$base" "$MATRIX_JSON" > "$RUNNER_TEMP/cached.txt"
+          then
+            cat "$RUNNER_TEMP/cached.txt" >> "$GITHUB_OUTPUT"
+            cat "$RUNNER_TEMP/cached.txt" >> "$GITHUB_STEP_SUMMARY"
+          else
+            # The lookup itself failed: run every stage, as before this step.
+            echo "::warning::could not ask GHCR for cached stages; every stage runs"
+            python3 -c 'import json, os; d = json.load(open(os.environ["MATRIX_JSON"])); e = d.get("early", []); print("early_keys=" + json.dumps(e)); print("late_keys=" + json.dumps([c for c in d["matrix"] if c not in e])); print("core_cached=false"); print("core_tag=latest")' >> "$GITHUB_OUTPUT"
+          fi
 
       # Report only: compares the round-robin plan with a dependency-aware
       # single-owner plan from the same `bst show` (bst-ci#142, step 3b).
@@ -465,7 +505,7 @@ jobs:
     # lands in the core CAS that every chunk restores, so an element built
     # here is built once instead of once per chunk. See extra_core_targets.
     needs: planning
-    if: needs.planning.outputs.core_targets != ''
+    if: needs.planning.outputs.core_targets != '' && needs.planning.outputs.core_cached != 'true'
     runs-on: ${{ inputs.arch == 'aarch64' && inputs.runner_label_aarch64 || inputs.runner_label }}
     timeout-minutes: 360
     permissions:
@@ -473,6 +513,7 @@ jobs:
       packages: write
     env:
       TARGETS: ${{ needs.planning.outputs.core_targets }}
+      CORE_TAG: latest
     steps:
       - name: Free disk space
         uses: ublue-os/remove-unwanted-software@v9
@@ -520,7 +561,8 @@ jobs:
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:latest"
+          # The exact core key when the plan skipped core; latest otherwise.
+          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:${CORE_TAG}"
           # cas_transport.py continues the download after the registry cuts
           # the stream, and fails the step if the bytes are not the layer
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
@@ -541,6 +583,7 @@ jobs:
             --log-file /src/logs/build-core.log build $TARGETS $EXTRA_CORE_TARGETS || rc=$?
           if [ "$rc" -eq 124 ]; then
             echo "::warning::core hit the ${CORE_BUDGET_MINUTES}m build budget — the partial CAS is still pushed below and the next run resumes from it"
+            echo "timed_out=true" >> "$GITHUB_OUTPUT"
             # Only the budget timeout is softened, and only when the caller
             # opted in: a genuine build error keeps its non-zero exit code.
             if [ "$SOFT_CORE_BUDGET" = "true" ]; then rc=0; fi
@@ -556,6 +599,7 @@ jobs:
           exit $rc
 
       - name: Archive and Push Core CAS
+        id: push
         if: always() && steps.build.outputs.cas_unchanged != 'true'
         run: |
           set -euo pipefail
@@ -588,6 +632,22 @@ jobs:
           files=(cas-core.tar.zst cas-core.tar.zst.part*)
           ls -l "${files[@]}"
           python3 .bst-ci/scripts/cas_transport.py push "$CORE_REF" "${files[@]}"
+
+      # The exact key says "this core is complete", so the next plan can skip
+      # core (see "Skip stages that GHCR already has"). Only a build that
+      # finished, with its archive on GHCR (pushed now, or unchanged since
+      # it was restored from latest), gets it.
+      - name: Tag the core archive with its key
+        if: >-
+          !cancelled() && steps.build.outcome == 'success' && steps.build.outputs.timed_out != 'true'
+          && (steps.push.outcome == 'success' || steps.push.outcome == 'skipped')
+          && needs.planning.outputs.core_key != ''
+        env:
+          CORE_KEY: ${{ needs.planning.outputs.core_key }}
+        run: |
+          base="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core"
+          oras tag "${base}:latest" "$CORE_KEY" \
+            || echo "::warning::could not tag core with its key; the next run builds core again"
 
       - name: Save BuildStream sources after checkpoint
         if: always() && steps.sources.outputs.cache-primary-key != '' && steps.sources.outputs.cache-hit != 'true'
@@ -640,6 +700,7 @@ jobs:
       TARGETS: ${{ fromJson(needs.planning.outputs.matrix_data)[matrix.chunk] }}
       CHUNK_CACHE_KEY: ${{ fromJson(needs.planning.outputs.cache_keys)[matrix.chunk] }}
       CHUNK_STAGE: late
+      CORE_TAG: ${{ needs.planning.outputs.core_tag || 'latest' }}
       EARLY_NEEDED: ${{ join(fromJson(needs.planning.outputs.early_needs)[matrix.chunk], ' ') }}
     name: Build ${{ matrix.chunk }}
     steps:
@@ -712,7 +773,8 @@ jobs:
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:latest"
+          # The exact core key when the plan skipped core; latest otherwise.
+          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:${CORE_TAG}"
           # cas_transport.py continues the download after the registry cuts
           # the stream, and fails the step if the bytes are not the layer
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
@@ -908,6 +970,7 @@ jobs:
       TARGETS: ${{ fromJson(needs.planning.outputs.matrix_data)[matrix.chunk] }}
       CHUNK_CACHE_KEY: ${{ fromJson(needs.planning.outputs.cache_keys)[matrix.chunk] }}
       CHUNK_STAGE: early
+      CORE_TAG: ${{ needs.planning.outputs.core_tag || 'latest' }}
       EARLY_NEEDED: ''
     name: Build ${{ matrix.chunk }}
     steps:
@@ -980,7 +1043,8 @@ jobs:
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:latest"
+          # The exact core key when the plan skipped core; latest otherwise.
+          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:${CORE_TAG}"
           # cas_transport.py continues the download after the registry cuts
           # the stream, and fails the step if the bytes are not the layer
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
