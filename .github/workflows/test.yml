@@ -62,9 +62,9 @@ jobs:
         with:
           python-version: '3.15'
       - name: Install dependencies
-        run: pip install pytest pyyaml
+        run: pip install pytest pytest-cov pyyaml
       - name: Run pytest (offline, no BuildStream/podman required)
-        run: pytest tests/pytest/ -v --tb=short
+        run: pytest tests/pytest/ -v --tb=short --cov=scripts --cov-fail-under=45
 
   ruff:
     name: Python Lint
