@@ -1091,11 +1091,13 @@ jobs:
           fi
           if ! python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
             "$HOME/.cache/buildstream" "${{ github.workspace }}" "cas-${{ matrix.chunk }}.tar.zst" \
-            --reserve-bytes "$reserve" "${base_list[@]}"; then
+            --reserve-bytes "$reserve" --shards "$CAS_SHARDS" "${base_list[@]}"; then
             echo "::warning::chunk CAS archive failed (disk free now: $(df -h --output=avail "${{ github.workspace }}" | tail -1)); skipping the cache push — the next run rebuilds this chunk"
             exit 0
           fi
-          ls -l "cas-${{ matrix.chunk }}.tar.zst"
+          shopt -s nullglob
+          files=("cas-${{ matrix.chunk }}.tar.zst" "cas-${{ matrix.chunk }}.tar.zst".part*)
+          ls -l "${files[@]}"
           # These tags are a cache, not a deliverable: a failed push costs the
           # next run some rebuild time, never correctness. Retry transient
           # registry errors and warn rather than fail — run 33167876228 lost
@@ -1104,8 +1106,7 @@ jobs:
           # every other chunk's work along with it.
           push_cache() {
             for i in 1 2 3; do
-              oras push "$1" \
-                "cas-${{ matrix.chunk }}.tar.zst:application/vnd.buildstream.cas.tar.zst" && return 0
+              oras push "$1" "${files[@]/%/:application/vnd.buildstream.cas.tar.zst}" && return 0
               echo "cache push attempt $i for $1 failed; retrying in $((i * 10))s"
               sleep "$((i * 10))"
             done
