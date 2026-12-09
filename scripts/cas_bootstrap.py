@@ -105,8 +105,11 @@ def fetch_manifest(reference, auth_file=None):
 
 
 def cas_layer(manifest):
-    """(digest, size) of the CAS layer in a manifest."""
-    return cas_transport.cas_layer(json.dumps(manifest))
+    """(digest, size) of a stage: one layer's, or for a sharded archive
+    (cas_transport.py archive --shards) the digests joined with commas and
+    the summed size."""
+    layers = cas_transport.cas_layers(json.dumps(manifest))
+    return ",".join(d for d, _ in layers), sum(n for _, n in layers)
 
 
 def file_sha256(path):
@@ -206,17 +209,23 @@ def pull_stage(reference, stage, cache_dir, args):
             f"({gib(size)} archive, about {gib(EXPANSION * size)} extracted, {args.reserve_gib} GiB reserve)"
         )
     log(f"{stage}: {reference} {digest[:19]} ({gib(size)} compressed)")
-    seconds = 0.0
-    if archive.exists():
-        if file_sha256(archive) != digest:
+    seconds = extract_seconds = 0.0
+    for layer_digest, layer_size in cas_transport.cas_layers(json.dumps(manifest)):
+        archive = state / f"{layer_digest.replace(':', '-')}.tar.zst"
+        if archive.exists():
+            if file_sha256(archive) != layer_digest:
+                archive.unlink()
+                raise SystemExit(
+                    f"{stage}: the kept archive no longer matches {layer_digest}; removed it, run again"
+                )
+        else:
+            seconds += download(reference, layer_digest, layer_size, archive, args.auth_file)
+        log(f"{stage}: {layer_digest[:19]} verified, extracting into {cache_dir}")
+        started = time.monotonic()
+        extract(archive, cache_dir)
+        extract_seconds += time.monotonic() - started
+        if not args.keep_archives:
             archive.unlink()
-            raise SystemExit(f"{stage}: the kept archive no longer matches {digest}; removed it, run again")
-    else:
-        seconds = download(reference, digest, size, archive, args.auth_file)
-    log(f"{stage}: digest verified, extracting into {cache_dir}")
-    started = time.monotonic()
-    extract(archive, cache_dir)
-    extract_seconds = time.monotonic() - started
     stamp = {
         "ref": reference,
         "digest": digest,
@@ -225,8 +234,6 @@ def pull_stage(reference, stage, cache_dir, args):
         "restored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     (state / f"{stage}.json").write_text(json.dumps(stamp, indent=2) + "\n")
-    if not args.keep_archives:
-        archive.unlink()
     return {
         "stage": stage,
         "digest": digest,

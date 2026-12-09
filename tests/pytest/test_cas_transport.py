@@ -262,6 +262,16 @@ class Registry:
         stubs.config = {"manifests": {self.ref: {"layers": [config, layer]}}}
         return digest
 
+    def publish_layers(self, stubs, datas):
+        """One manifest whose CAS layers are `datas` (a sharded archive)."""
+        layers = []
+        for data in datas:
+            digest = "sha256:" + hashlib.sha256(data).hexdigest()
+            self.blobs[digest] = data
+            layers.append({"mediaType": cas_transport.MEDIA_TYPE, "digest": digest, "size": len(data)})
+        config = {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": "sha256:0", "size": 2}
+        stubs.config = {"manifests": {self.ref: {"layers": [config, *layers]}}}
+
 
 @pytest.fixture
 def registry():
@@ -642,3 +652,105 @@ def test_best_effort_push_warns_after_three_failures(stubs):
     assert result.returncode == 0
     assert len(stubs.calls("oras")) == 3
     assert f"::warning::cache push to {REF} failed after 3 attempts" in result.stdout
+
+
+# ── shards ──────────────────────────────────────────────────────────
+
+
+def _many_objects(cache, count):
+    names = []
+    for i in range(count):
+        name = object_name(f"object-{i}")
+        (cache / name).parent.mkdir(parents=True, exist_ok=True)
+        (cache / name).write_text(f"object-{i}")
+        names.append(name)
+    return names
+
+
+def test_shard_of_spreads_objects_and_keeps_the_rest_in_shard_0():
+    obj = "cas/objects/0b/" + "c" * 62
+    assert cas_transport.shard_of("./" + obj, 4) == 0x0B % 4
+    assert cas_transport.shard_of("./artifacts/refs/tromso/core", 4) == 0
+    assert cas_transport.shard_of("./cas/objects/0b", 4) == 0
+    assert cas_transport.shard_of("./" + obj, 1) == 0
+    assert cas_transport.shard_files("c.tar.zst", 3) == ["c.tar.zst", "c.tar.zst.part1", "c.tar.zst.part2"]
+
+
+def test_sharded_archive_round_trips_through_a_parallel_restore(stubs, registry, tmp_path):
+    cache = tmp_path / "cache"
+    make_cache(cache)
+    added = _many_objects(cache, 40)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    result = stubs.run("archive", "bst2:pin", cache, out, "cas.tar.zst", "--shards", "4")
+
+    assert result.returncode == 0, result.stderr
+    files = cas_transport.shard_files("cas.tar.zst", 4)
+    assert sorted(p.name for p in out.iterdir()) == sorted(files)
+    shards = []
+    for f in files:
+        with tarfile.open(out / f) as tar:
+            shards.append({m.name.removeprefix("./") for m in tar.getmembers() if m.isfile()})
+    # Disjoint, all non-empty, and refs only in shard 0.
+    assert sum(len(x) for x in shards) == len(set().union(*shards))
+    assert all(shards)
+    assert all(not any(n.startswith("artifacts/") for n in x) for x in shards[1:])
+
+    registry.publish_layers(stubs, [(out / f).read_bytes() for f in files])
+    result = stubs.run("restore", registry.ref, tmp_path / "dest")
+    assert result.returncode == 0, result.stderr
+    assert "4 layers" in result.stdout
+    assert files_under(tmp_path / "dest") == sorted(KEPT + added)
+
+
+def test_sharded_delta_leaves_out_base_objects(stubs, tmp_path):
+    cache = tmp_path / "cache"
+    make_cache(cache)
+    assert stubs.run("snapshot", cache, tmp_path / "base.list").returncode == 0
+    added = _many_objects(cache, 12)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    result = stubs.run(
+        "archive", "bst2:pin", cache, out, "cas.tar.zst", "--shards", "3",
+        "--base-list", tmp_path / "base.list",
+    )  # fmt: skip
+
+    assert result.returncode == 0, result.stderr
+    names = set()
+    for f in cas_transport.shard_files("cas.tar.zst", 3):
+        with tarfile.open(out / f) as tar:
+            names |= {m.name.removeprefix("./") for m in tar.getmembers() if m.isfile()}
+    assert OBJECT not in names
+    assert set(added) <= names
+
+
+def test_parallel_restore_fails_when_one_layer_is_damaged(stubs, registry, tmp_path):
+    cache = tmp_path / "cache"
+    make_cache(cache)
+    _many_objects(cache, 8)
+    out = tmp_path / "out"
+    out.mkdir()
+    assert stubs.run("archive", "bst2:pin", cache, out, "cas.tar.zst", "--shards", "2").returncode == 0
+    datas = [(out / f).read_bytes() for f in cas_transport.shard_files("cas.tar.zst", 2)]
+    registry.publish_layers(stubs, datas)
+    # Serve other bytes under the second digest.
+    second = next(iter(list(registry.blobs)[-1:]))
+    damaged = bytearray(datas[1])
+    damaged[600] ^= 0xFF
+    registry.blobs[second] = bytes(damaged)
+
+    result = stubs.run("restore", registry.ref, tmp_path / "dest")
+
+    assert result.returncode != 0
+    assert second in result.stderr
+
+
+def test_push_sends_every_shard_as_a_layer(stubs, tmp_path):
+    files = [tmp_path / "a.tar.zst", tmp_path / "a.tar.zst.part1"]
+    for f in files:
+        f.write_bytes(b"x")
+    assert stubs.run("push", REF, *files).returncode == 0
+    push = next(c for c in stubs.calls("oras") if c[1] == "push")
+    assert push[2:] == [REF, *(f"{f}:{cas_transport.MEDIA_TYPE}" for f in files)]

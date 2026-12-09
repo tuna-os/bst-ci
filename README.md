@@ -144,6 +144,22 @@ that needs it. The plan balances the chunks by the build minutes in
 `data/build-times.json`. `core_split` does not apply. The estimate shows
 this plan in its own row.
 
+### Split CAS archives into shards
+
+`cas_shards` (default `1`) splits each core and chunk CAS archive into that
+many files. Objects go to a shard by their two-hex directory; everything
+outside `cas/objects` stays in the first file. The files are the layers of
+one manifest. `cas_transport.py restore` reads the layers at the same time,
+each with its own download, zstd and `cas_untar.py`.
+
+One stream on a GitHub runner downloads at 58 MB/s, and one writer creates
+CAS files at 64 MB/s. Eight ranges at once downloaded at 220 MB/s, and eight
+writers created 2.3 times as many files per second as one
+([#152](https://github.com/tuna-os/bst-ci/issues/152)). Callers that
+restore with `cas_transport.py` must pin this revision or a later one before
+they set `cas_shards`; an older restore reads the first layer only.
+`cas_bootstrap.py pull` seeds every layer.
+
 ### Stop the run after a chunk fails
 
 `fail_fast` (default `false`) sets `fail-fast` on the chunk matrix. When one
