@@ -484,6 +484,40 @@ chunked build:
   2. Make sure that this repo still matches what the consumers expect.
 - `scripts/lint_bst.py` is a static lint for `.bst` element files (see below).
 
+
+### Check alignment with Dakota
+
+The same keys are only useful while the caller's graph stays the same as
+Dakota's. Some changes give those elements other keys: a junction override,
+a patch, or a project element that a junction element depends on. Then the
+caller builds them itself. On Ohio run 48148720021, Ohio's own copy of the
+accounts element added 35 minutes to core. An added sushi added 10
+minutes.
+
+`scripts/alignment_check.py` reads the output of `bst show` and
+`bst artifact show` from the estimate or the plan. It lists the junction
+elements that no remote cache has. Then it traces each one to its cause.
+The cause is the project element under it, or the junction element itself
+when a patch or an option changed it. Each cause gets the number of
+elements and the build minutes that it costs.
+
+- The plan job of `multirunner-build.yml` puts this report in its summary
+  before each build.
+- `estimate-build.yml` puts it in the pull request comment. With
+  `alignment_fatal: true`, the job fails when a cause is not in the caller's
+  `.github/dakota-alignment-allow.txt` (`alignment_allow`). That file has
+  one element name or fnmatch pattern on each line. A `#` starts a comment;
+  write there why the project needs the difference.
+
+```text
+# Ohio carries the Matrix provider and the PKCE fix (tuna-os/ohio#52).
+tuna/gnome-online-accounts.bst
+# Ohio's own kernel, boot and initramfs.
+core/linux-fdsdk.bst
+bluefin/*
+oci/os-release.bst
+```
+
 ### `scripts/lint_bst.py`
 
 This script finds two classes of mistake in new or changed `.bst` files. It

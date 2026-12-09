@@ -1,0 +1,92 @@
+"""Tests for scripts/alignment_check.py (offline: graph and artifact text in, report out)."""
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
+import alignment_check as ac  # noqa: E402
+import graph_plan  # noqa: E402
+
+
+def record(name, deps=()):
+    dep_list = "".join(f"\n- {d}" for d in deps) or "[]"
+    return f"@@BSTCI@@{name}||buildable||k-{name}||{dep_list}||[]@@END@@"
+
+
+GBM = "gnome-build-meta.bst:"
+# Ohio's shape: an override (tuna/goa) under two GNOME elements, a patched
+# junction element (oo7-pam) under a stack, and a project-only element.
+GRAPH = "\n".join(
+    [
+        record(f"{GBM}sdk/gtk.bst"),
+        record("tuna/goa.bst", [f"{GBM}sdk/gtk.bst"]),
+        record(f"{GBM}core-deps/eds.bst", ["tuna/goa.bst"]),
+        record(f"{GBM}core/control-center.bst", ["tuna/goa.bst", f"{GBM}core-deps/eds.bst"]),
+        record(f"{GBM}core-deps/oo7-pam.bst", [f"{GBM}sdk/gtk.bst"]),
+        record(f"{GBM}core.bst", [f"{GBM}core-deps/oo7-pam.bst", f"{GBM}core/control-center.bst"]),
+        record("tuna/desktop.bst", [f"{GBM}core.bst"]),
+    ]
+)
+ARTIFACTS = f"   available {GBM}sdk/gtk.bst\n"
+TIMES = {
+    f"{GBM}core-deps/eds.bst": [300],
+    f"{GBM}core/control-center.bst": [240],
+    f"{GBM}core-deps/oo7-pam.bst": [60],
+    f"{GBM}core.bst": [60],
+}
+
+
+def _check():
+    elements = graph_plan.parse_show(GRAPH)
+    return ac.check(elements, graph_plan.read_availability(ARTIFACTS), TIMES)
+
+
+def test_misses_are_traced_to_their_causes():
+    r = _check()
+    assert r["junction_elements"] == 5
+    assert r["misses"] == 4
+    by = {s["source"]: s for s in r["sources"]}
+    # The override is behind eds, control-center and (through them) core.bst.
+    assert sorted(by["tuna/goa.bst"]["elements"]) == sorted(
+        [f"{GBM}core-deps/eds.bst", f"{GBM}core/control-center.bst", f"{GBM}core.bst"]
+    )
+    assert by["tuna/goa.bst"]["kind"] == "project element"
+    assert by["tuna/goa.bst"]["minutes"] == 10  # eds 5 + control-center 4 + core 1
+    # A patched element with no uncached dependency is its own cause.
+    assert by[f"{GBM}core-deps/oo7-pam.bst"]["kind"] == "junction element"
+    pam = by[f"{GBM}core-deps/oo7-pam.bst"]["elements"]
+    assert sorted(pam) == [f"{GBM}core-deps/oo7-pam.bst", f"{GBM}core.bst"]
+    # Project elements that no junction element needs are not causes.
+    assert "tuna/desktop.bst" not in by
+    assert r["sources"][0]["source"] == "tuna/goa.bst"
+
+
+def test_aligned_graph_reports_nothing_to_rebuild():
+    elements = graph_plan.parse_show(GRAPH)
+    everything = "".join(f"   available {e.name}\n" for e in elements if ac.is_junction(e.name))
+    r = ac.check(elements, graph_plan.read_availability(everything), TIMES)
+    assert r["misses"] == 0
+    assert "Nothing from freedesktop-sdk or gnome-build-meta is rebuilt" in ac.markdown(r)
+
+
+def test_allow_list_marks_causes_and_fatal_fails_only_on_new_ones(tmp_path, capsys):
+    show = tmp_path / "show.txt"
+    show.write_text(GRAPH)
+    artifacts = tmp_path / "artifacts.txt"
+    artifacts.write_text(ARTIFACTS)
+    allow = tmp_path / "allow.txt"
+    allow.write_text("# Matrix provider: needed by Tuna\ntuna/*\n")
+    out = tmp_path / "result.json"
+    args = ["--show", str(show), "--artifacts", str(artifacts), "--allow", str(allow), "--json", str(out)]
+    assert ac.main([*args, "--fatal"]) == 2
+    data = json.loads(out.read_text())
+    assert data["new_causes"] == [f"{GBM}core-deps/oo7-pam.bst"]
+    text = capsys.readouterr().out
+    assert "| `tuna/goa.bst` | accepted |" in text
+    assert "**new**" in text
+    allow.write_text("tuna/*\ngnome-build-meta.bst:core-deps/oo7-pam.bst  # Ohio's PAM fix\n")
+    assert ac.main([*args, "--fatal"]) == 0
+    # Without --fatal the report never fails.
+    allow.write_text("")
+    assert ac.main(args) == 0
