@@ -26,6 +26,7 @@ Output (JSON to stdout):
       "core": "el1 el2 ...",
       "matrix": {"chunk1-name": "el3 el4 ...", ...},
       "cache_keys": {"chunk1-name": "sha256hex", ...},
+      "core_key": "sha256hex",
       "early": ["early0-name", ...],               # with EARLY_CHUNKS=true
       "early_needs": {"chunk0-name": ["early0-name"]},
       "final": "<target>"
@@ -426,6 +427,9 @@ def main():
 
     result = {
         "core": core_targets,
+        # Names the core archive on GHCR, as cache_keys name the chunks', so
+        # the plan can skip a core whose exact result is already there.
+        "core_key": compute_cache_key(core_elements) if core_elements else "",
         "matrix": matrix,
         "cache_keys": cache_keys,
         "final": target,
