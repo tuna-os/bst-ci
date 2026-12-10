@@ -200,6 +200,20 @@ on:
         required: false
         type: boolean
         default: false
+      core_overflow_jobs:
+        description: >-
+          When build_core runs out of core_budget_minutes, start this many
+          build_core_overflow jobs before the chunks. Each restores the partial
+          core CAS and builds its own share of what core left unbuilt
+          (scripts/core_overflow.py), and every chunk and the caller's
+          build_final restore their archives. Without them each chunk built the
+          same leftovers again: on tromso run 48480773363 the chunks made 251
+          builds of 131 elements, three ran out of time, and build_final built
+          the 164 elements still missing on one runner. The jobs start only when core
+          timed out; 0 turns them off.
+        required: false
+        type: string
+        default: '0'
       runner_label:
         description: >-
           runs-on label for the planning/core/chunk jobs on x86_64. Defaults to
@@ -229,11 +243,15 @@ on:
         default: ''
     outputs:
       matrix_keys:
-        description: 'JSON array of chunk names, for the caller to re-download/merge CAS in build_final'
-        value: ${{ jobs.planning.outputs.matrix_keys }}
+        description: >-
+          JSON array of chunk names, for the caller to re-download/merge CAS in
+          build_final. Holds the core_overflow jobs too when core timed out.
+        value: ${{ jobs.build_core.outputs.timed_out == 'true' && jobs.planning.outputs.overflow_keys != '[]' && jobs.planning.outputs.final_matrix_keys || jobs.planning.outputs.matrix_keys }}
       cache_keys:
-        description: 'JSON object mapping chunk name -> composite cache key'
-        value: ${{ jobs.planning.outputs.cache_keys }}
+        description: >-
+          JSON object mapping chunk name -> composite cache key. A
+          core_overflow job maps to the tag of this run's archive.
+        value: ${{ jobs.build_core.outputs.timed_out == 'true' && jobs.planning.outputs.overflow_keys != '[]' && jobs.planning.outputs.final_cache_keys || jobs.planning.outputs.cache_keys }}
       final_target:
         description: 'The BuildStream target to build in build_final'
         value: ${{ jobs.planning.outputs.final_target }}
@@ -259,6 +277,11 @@ env:
   CHUNK_BUDGET_MINUTES: ${{ inputs.chunk_budget_minutes }}
   DELTA_CHUNK_ARCHIVES: ${{ inputs.delta_chunk_archives }}
   CAS_SHARDS: ${{ inputs.cas_shards }}
+  CORE_OVERFLOW_JOBS: ${{ inputs.core_overflow_jobs }}
+  # Names this run's core_overflow archives. They get no :latest tag: the next
+  # run's core resumes from its own partial CAS, and a skipped overflow job
+  # must not leave an old archive for build_final to restore.
+  OVERFLOW_RUN_TAG: run-${{ github.run_id }}-${{ github.run_attempt }}
   # ci-build-matrix.py's get_build_plan() reads BST_ARCH and passes
   # `-o arch $BST_ARCH` to `bst show`. Previously this env var was simply
   # unset, letting bst auto-detect the (x86_64) runner's own arch; now it's
@@ -296,6 +319,9 @@ jobs:
       core_cached: ${{ steps.cached.outputs.core_cached }}
       core_tag: ${{ steps.cached.outputs.core_tag }}
       final_target: ${{ steps.matrix.outputs.final_target }}
+      overflow_keys: ${{ steps.overflow.outputs.overflow_keys }}
+      final_matrix_keys: ${{ steps.overflow.outputs.final_matrix_keys }}
+      final_cache_keys: ${{ steps.overflow.outputs.final_cache_keys }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -434,6 +460,30 @@ jobs:
           print(f'final_target={data[\"final\"]}')
           " >> "$GITHUB_OUTPUT"
 
+      # Names the build_core_overflow jobs, and the chunk lists build_final
+      # gets when they run. They run only if core times out.
+      - name: Plan core overflow jobs
+        id: overflow
+        env:
+          MATRIX_KEYS: ${{ steps.matrix.outputs.matrix_keys }}
+          CACHE_KEYS: ${{ steps.matrix.outputs.cache_keys }}
+        run: |
+          if ! [[ "$CORE_OVERFLOW_JOBS" =~ ^[0-9]+$ ]] || (( CORE_OVERFLOW_JOBS > 16 )); then
+            echo "::error title=Invalid core_overflow_jobs::core_overflow_jobs ($CORE_OVERFLOW_JOBS) must be a whole number from 0 to 16"
+            exit 1
+          fi
+          python3 -c '
+          import json, os
+          n = int(os.environ["CORE_OVERFLOW_JOBS"])
+          keys = [f"core-overflow{i}" for i in range(n)]
+          matrix = json.loads(os.environ.get("MATRIX_KEYS") or "[]")
+          cache = json.loads(os.environ.get("CACHE_KEYS") or "{}")
+          tag = os.environ["OVERFLOW_RUN_TAG"]
+          print("overflow_keys=" + json.dumps(keys))
+          print("final_matrix_keys=" + json.dumps(keys + matrix))
+          print("final_cache_keys=" + json.dumps({**cache, **{k: tag for k in keys}}))
+          ' >> "$GITHUB_OUTPUT"
+
       # Report only (bst-ci#152): which junction elements no remote cache has,
       # and the project change that causes each. estimate-build.yml can make
       # the same check fail a pull request (alignment_fatal).
@@ -511,6 +561,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      timed_out: ${{ steps.build.outputs.timed_out }}
     env:
       TARGETS: ${{ needs.planning.outputs.core_targets }}
       CORE_TAG: latest
@@ -667,6 +719,147 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # ── Phase 2b: Core overflow (parallel, only when core timed out) ──
+  # Each job restores the partial core CAS core just pushed and builds its
+  # own share of what core left unbuilt (scripts/core_overflow.py), so the
+  # chunks do not each build the same leftovers again. See core_overflow_jobs.
+  build_core_overflow:
+    needs: [planning, build_core]
+    if: ${{ !cancelled() && needs.build_core.result == 'success' && needs.build_core.outputs.timed_out == 'true' && needs.planning.outputs.overflow_keys != '[]' && needs.planning.outputs.overflow_keys != '' }}
+    runs-on: ${{ inputs.arch == 'aarch64' && inputs.runner_label_aarch64 || inputs.runner_label }}
+    timeout-minutes: ${{ inputs.chunk_timeout_minutes }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJson(needs.planning.outputs.overflow_keys) }}
+    env:
+      TARGETS: ${{ needs.planning.outputs.core_targets }}
+    name: Build ${{ matrix.job }}
+    steps:
+      - name: Free disk space
+        uses: ublue-os/remove-unwanted-software@v9
+        continue-on-error: true
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout bst-ci scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: tuna-os/bst-ci
+          ref: ${{ job.workflow_sha }}
+          path: .bst-ci
+          persist-credentials: false
+
+      - run: podman pull "$BST2_IMAGE"
+
+      - name: Setup Just
+        uses: extractions/setup-just@v4.0.0  # zizmor: ignore[unpinned-tools] pinning just-version would change the just release used
+
+      - name: Setup ORAS
+        uses: oras-project/setup-oras@v2.0.4
+
+      - name: Restore BuildStream sources
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ~/.cache/buildstream/sources
+          key: bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('elements/**/*.bst', 'project.conf', 'include/**', 'patches/**') }}-core-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('elements/**/*.bst', 'project.conf', 'include/**', 'patches/**') }}-
+            bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Login to GHCR
+        run: echo "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Restore Core Cache from GHCR
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cache/buildstream
+          CORE_REF="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:latest"
+          python3 .bst-ci/scripts/cas_transport.py restore "$CORE_REF" "$HOME/.cache/buildstream"
+          # The archive below leaves out what core already has.
+          python3 .bst-ci/scripts/cas_transport.py snapshot "$HOME/.cache/buildstream" "$RUNNER_TEMP/core-objects.list"
+
+      - name: Find this job's share of core's leftovers
+        id: share
+        env:
+          JOB_NAME: ${{ matrix.job }}
+        run: |
+          set -euo pipefail
+          index="${JOB_NAME#core-overflow}"
+          fmt=$(python3 -c 'import sys; sys.path.insert(0, ".bst-ci/scripts"); import graph_plan; print(graph_plan.SHOW_FORMAT)')
+          arch_opt=()
+          if [ -n "${BST_ARCH:-}" ]; then arch_opt=(-o arch "$BST_ARCH"); fi
+          # shellcheck disable=SC2086 # TARGETS and EXTRA_CORE_TARGETS are space-separated element lists
+          podman run --rm --privileged --device /dev/fuse \
+            --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
+            -v "${GITHUB_WORKSPACE}:/src:rw" \
+            -v "$HOME/.cache/buildstream:/root/.cache/buildstream:rw" \
+            -w /src "$BST2_IMAGE" \
+            bst --no-interactive "${arch_opt[@]}" show --deps all --order stage --format "$fmt" \
+              $TARGETS $EXTRA_CORE_TARGETS > overflow-show.txt
+          share=$(python3 .bst-ci/scripts/core_overflow.py overflow-show.txt \
+            "$CORE_OVERFLOW_JOBS" "$index" --times .bst-ci/data/build-times.json)
+          echo "Targets: ${share:-none}"
+          echo "targets=${share}" >> "$GITHUB_OUTPUT"
+
+      - name: Build this job's share
+        id: build
+        if: steps.share.outputs.targets != ''
+        env:
+          BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf
+          SHARE: ${{ steps.share.outputs.targets }}
+          JOB_NAME: ${{ matrix.job }}
+        run: |
+          mkdir -p logs
+          rc=0
+          # shellcheck disable=SC2086 # SHARE is a space-separated element list
+          timeout --kill-after=5m "${CHUNK_BUDGET_MINUTES}m" just bst \
+            --log-file "/src/logs/build-${JOB_NAME}.log" build $SHARE || rc=$?
+          if [ "$rc" -eq 124 ]; then
+            echo "::warning::${JOB_NAME} hit the ${CHUNK_BUDGET_MINUTES}m build budget; the chunks build what it did not"
+            if [ "$SOFT_CHUNK_BUDGET" = "true" ]; then rc=0; fi
+          fi
+          exit $rc
+
+      # A cache, not a deliverable: a failed push only means the chunks build
+      # this share themselves, so it warns and never fails the job.
+      - name: Push this job's CAS to GHCR
+        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != ''
+        env:
+          JOB_NAME: ${{ matrix.job }}
+        run: |
+          set -euo pipefail
+          python3 .bst-ci/scripts/cas_transport.py stop-builders "$BST2_IMAGE" "$GITHUB_WORKSPACE"
+          reserve=$((1024 * 1024 * 1024))
+          if ! python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
+            "$HOME/.cache/buildstream" "$GITHUB_WORKSPACE" "cas-${JOB_NAME}.tar.zst" \
+            --reserve-bytes "$reserve" --shards "$CAS_SHARDS" --base-list "$RUNNER_TEMP/core-objects.list"; then
+            echo "::warning::${JOB_NAME} CAS archive failed; the chunks build this share themselves"
+            exit 0
+          fi
+          shopt -s nullglob
+          files=("cas-${JOB_NAME}.tar.zst" "cas-${JOB_NAME}.tar.zst".part*)
+          ref="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${JOB_NAME}:${OVERFLOW_RUN_TAG}"
+          python3 .bst-ci/scripts/cas_transport.py push --best-effort "$ref" "${files[@]}"
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: build-logs-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}-${{ matrix.job }}
+          path: |
+            logs/
+            ~/.cache/buildstream/logs/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore
+
   # ── Phase 3: Dependency chunks (parallel) ───────────────────────────
   build_deps:
     # ⚠️ Chunks ran on 32-core build-amd64 runners. On the default 2-core
@@ -678,12 +871,12 @@ jobs:
     # runner_label does.
     # build_early's elements are not needed here unless early_needs says so;
     # a failed early chunk only means this chunk rebuilds what it needed.
-    needs: [planning, build_core, build_early]
+    needs: [planning, build_core, build_early, build_core_overflow]
     # !cancelled(), not always(): both run the chunks when build_core was
     # skipped, but always() also started all of them after the run was
     # cancelled (tromso run 47471099088, 2026-12-05). The salvage push
     # inside a chunk that is already running keeps its own always().
-    if: ${{ !cancelled() && needs.planning.result == 'success' && needs.build_core.result != 'failure' && needs.planning.outputs.late_keys != '[]' }}
+    if: ${{ !cancelled() && needs.planning.result == 'success' && needs.build_core.result != 'failure' && needs.build_core_overflow.result != 'failure' && needs.planning.outputs.late_keys != '[]' }}
     runs-on: ${{ inputs.arch == 'aarch64' && inputs.runner_label_aarch64 || inputs.runner_label }}
     # Default 360; see the chunk_timeout_minutes input. The planning job
     # checks that it leaves room for the salvage push after the budget.
@@ -702,6 +895,7 @@ jobs:
       CHUNK_STAGE: late
       CORE_TAG: ${{ needs.planning.outputs.core_tag || 'latest' }}
       EARLY_NEEDED: ${{ join(fromJson(needs.planning.outputs.early_needs)[matrix.chunk], ' ') }}
+      OVERFLOW_NEEDED: ${{ needs.build_core_overflow.result == 'success' && join(fromJson(needs.planning.outputs.overflow_keys), ' ') || '' }}
     name: Build ${{ matrix.chunk }}
     steps:
       # Setup ORAS, Login and the cache check come first: an exact-key hit
@@ -779,6 +973,22 @@ jobs:
           # the stream, and fails the step if the bytes are not the layer
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
           python3 .bst-ci/scripts/cas_transport.py restore "$CORE_REF" "$HOME/.cache/buildstream"
+
+      # What the core_overflow jobs built of core's leftovers, before the
+      # snapshot, so a delta archive leaves it out: build_final restores
+      # these archives itself.
+      - name: Restore core overflow caches
+        if: steps.cache_check.outputs.cache_hit != 'true' && env.CHUNK_STAGE != 'early' && env.OVERFLOW_NEEDED != ''
+        run: |
+          set -euo pipefail
+          for job in $OVERFLOW_NEEDED; do
+            ref="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${job}:${OVERFLOW_RUN_TAG}"
+            if python3 .bst-ci/scripts/cas_transport.py exists "$ref"; then
+              python3 .bst-ci/scripts/cas_transport.py restore "$ref" "$HOME/.cache/buildstream"
+            else
+              echo "::warning::${job} pushed no archive; this chunk builds what it needs of it"
+            fi
+          done
 
       # Before the chunk's own `:latest` restore, so the chunk's earlier work
       # stays in its archive and only core's objects are left out.
@@ -972,6 +1182,7 @@ jobs:
       CHUNK_STAGE: early
       CORE_TAG: ${{ needs.planning.outputs.core_tag || 'latest' }}
       EARLY_NEEDED: ''
+      OVERFLOW_NEEDED: ''
     name: Build ${{ matrix.chunk }}
     steps:
       # Setup ORAS, Login and the cache check come first: an exact-key hit
@@ -1049,6 +1260,22 @@ jobs:
           # the stream, and fails the step if the bytes are not the layer
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
           python3 .bst-ci/scripts/cas_transport.py restore "$CORE_REF" "$HOME/.cache/buildstream"
+
+      # What the core_overflow jobs built of core's leftovers, before the
+      # snapshot, so a delta archive leaves it out: build_final restores
+      # these archives itself.
+      - name: Restore core overflow caches
+        if: steps.cache_check.outputs.cache_hit != 'true' && env.CHUNK_STAGE != 'early' && env.OVERFLOW_NEEDED != ''
+        run: |
+          set -euo pipefail
+          for job in $OVERFLOW_NEEDED; do
+            ref="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${job}:${OVERFLOW_RUN_TAG}"
+            if python3 .bst-ci/scripts/cas_transport.py exists "$ref"; then
+              python3 .bst-ci/scripts/cas_transport.py restore "$ref" "$HOME/.cache/buildstream"
+            else
+              echo "::warning::${job} pushed no archive; this chunk builds what it needs of it"
+            fi
+          done
 
       # Before the chunk's own `:latest` restore, so the chunk's earlier work
       # stays in its archive and only core's objects are left out.
