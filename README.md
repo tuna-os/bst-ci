@@ -202,14 +202,14 @@ job restores the partial core archive and builds its own share of what core
 left unbuilt (`scripts/core_overflow.py` splits it with the same planner as
 `plan_strategy: single_owner`). The chunks restore those archives before they
 build, and the caller's final job gets them in `matrix_keys` and `cache_keys`,
-so callers need no change. The archives are tagged with the run, never
+so callers need no change. The jobs tag their archives with the run, never
 `:latest`: the next run's core resumes from its own partial archive.
 
 Without them, every chunk built the leftovers it needed itself. Each core
 element is one that two or more chunks need, so they built the same ones
-again. On tromso run 48480773363 the chunks made 251 builds of 131 elements
-(99 of them built twice), three chunks ran out of time, and the final job then
-built the 164 elements still missing on one runner, for about 4 hours. The jobs use `chunk_budget_minutes`,
+again. On tromso run 48480773363 the chunks made 251 builds of 131 elements.
+They built 99 of them twice, and three chunks ran out of time. The final job
+then built the 164 missing elements on one runner, for about 4 hours. The jobs use `chunk_budget_minutes`,
 `chunk_timeout_minutes` and `soft_chunk_budget`, as the chunks do.
 
 ### Stop the run after a chunk fails
