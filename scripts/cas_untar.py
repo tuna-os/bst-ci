@@ -66,6 +66,12 @@ def extract(stream, cache_dir):
             name = os.path.normpath(member.name)
             if name == "." or excluded(name):
                 continue
+            # Every branch below acts on `target`, so a name that leaves the
+            # cache stops here. tar_filter alone is not enough: it strips a
+            # leading "/" and passes the member, while `target` stays the
+            # absolute path, and the directory branch does not call it.
+            if os.path.isabs(name) or name.split(os.sep, 1)[0] == "..":
+                raise tarfile.OutsideDestinationError(member, os.path.join(cache_dir, name))
             target = os.path.join(cache_dir, name)
             match = OBJECT.fullmatch(name)
             if not match:

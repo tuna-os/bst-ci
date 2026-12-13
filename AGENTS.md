@@ -123,7 +123,9 @@ The restore does not use `tar` either. `scripts/cas_untar.py` hashes each CAS
 object and drops one that does not match its name. Cut restores before #130
 left truncated objects, each archive carried them on, and a short libLLVM
 killed clang with SIGBUS (brussels run 45560680452). BuildStream trusts the
-name, so nothing else finds such an object.
+name, so nothing else finds such an object. It also fails the restore on a
+member whose name is absolute or leaves the cache directory, before it
+creates, replaces or deletes anything for that member.
 
 `scripts/cas_bootstrap.py` is the read-only side for a developer machine: it
 downloads those archives with an anonymous pull token, checks the layer
