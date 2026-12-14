@@ -51,6 +51,10 @@ jobs:
     outputs:
       built: ${{ steps.built.outputs.built }}
     env:
+      # scripts/ is a source of every canary element (the salt). A
+      # __pycache__ written there by the steps below changes every cache key,
+      # and the final job then rebuilds what the build jobs built.
+      PYTHONDONTWRITEBYTECODE: '1'
       IMAGE_NAME: canary
       PASS: ${{ inputs.pass }}
       TARGET: ${{ inputs.target }}
@@ -119,6 +123,8 @@ jobs:
         id: built
         run: |
           set -euo pipefail
+          # A pass whose stages were all on GHCR downloads no logs.
+          mkdir -p "$RUNNER_TEMP/pass-logs" "$HOME/.cache/buildstream/logs"
           built=$(find "$RUNNER_TEMP/pass-logs" "$HOME/.cache/buildstream/logs" -name '*-build.*.log' \
                     -path '*/bst-ci-canary/*' 2>/dev/null \
                   | awk -F/ '{print $(NF-1)}' | sort -u | tr '\n' ' ' | sed 's/ $//')
