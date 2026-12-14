@@ -64,7 +64,7 @@ jobs:
       - name: Install dependencies
         run: pip install pytest pytest-cov pyyaml
       - name: Run pytest (offline, no BuildStream/podman required)
-        run: pytest tests/pytest/ -v --tb=short --cov=scripts --cov-fail-under=45
+        run: pytest tests/pytest/ tests/e2e/ -v --tb=short --cov=scripts --cov-fail-under=45
 
   ruff:
     name: Python Lint
