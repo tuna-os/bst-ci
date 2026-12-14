@@ -134,6 +134,14 @@ push path; `tests/pytest/test_cas_bootstrap.py` asserts that. Consumers fetch
 it at a pinned commit with a SHA-256 check (tromso: `just/local-cache.just`),
 so its command line is a public interface like the workflow inputs.
 
+`scripts/element_cache.py` is the per-element GHCR cache and sidecar driver
+(`element_cache: true` on `multirunner-build.yml`, off by default, #187). It
+stores one OCI artifact per element (`ghcr.io/<owner>/<repo>-bst-cache:<64-hex>`)
+with the element's artifact ref and reachable CAS objects, pulls dependencies
+with `cas_transport.py` / `cas_untar.py`, watches `artifacts/refs` to push
+newly built bundles immediately on trusted refs, and leaves `element_cache: false`
+runs unchanged. `tests/pytest/test_element_cache.py` covers it offline.
+
 ## Checks
 
 ```bash

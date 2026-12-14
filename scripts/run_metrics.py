@@ -169,6 +169,22 @@ def phases_markdown(result: dict) -> str:
             f"{round(b['build_hours'] * 60)} min in total "
             f"({round(b['build_hours_if_once'] * 60)} min if each were built once).",
         ]
+    if "element_cache" in result:
+        ec = result["element_cache"]
+        lines += [
+            "",
+            f"Element cache: pulled {ec['pulled']}, pushed {ec['pushed']}, "
+            f"skipped pushes {len(ec['skipped_pushes'])}, "
+            f"bst startup {ec['bst_startup_avg_seconds']}s avg / "
+            f"{ec['bst_startup_total_seconds']}s total across {ec['batches']} batch(es).",
+        ]
+        if ec["trusted_skipped_pushes"]:
+            lines.append("")
+            lines.append("**Skipped pushes on trusted ref:**")
+            for item in ec["trusted_skipped_pushes"]:
+                lines.append(
+                    f"- `{item['element']}` (`{item['key'][:12]}`): {item['reason']}"
+                )
     return "\n".join(lines) + "\n"
 
 
@@ -246,7 +262,11 @@ def summarize_jobs(jobs: list[dict]) -> dict:
             for name, m in i["steps"].items():
                 step_totals[name] += m or 0
         # A chunk that did not run "Build Chunk" had an exact-key hit.
-        noop = [i["minutes"] for i in items if kind == "chunk" and "Build Chunk" not in i["steps"]]
+        noop = [
+            i["minutes"]
+            for i in items
+            if kind == "chunk" and not any(s.startswith("Build Chunk") for s in i["steps"])
+        ]
         out[kind] = {
             "jobs": len(items),
             "runner_minutes": round(sum(mins), 1),
@@ -259,6 +279,40 @@ def summarize_jobs(jobs: list[dict]) -> dict:
             "conclusions": sorted({str(i["conclusion"]) for i in items}),
         }
     return out
+
+
+def summarize_element_cache(paths: list[Path]) -> dict:
+    """Aggregate per-job element-cache-*.json reports into a run-level summary."""
+    pulled = 0
+    pushed = 0
+    batches = 0
+    startup_values: list[float] = []
+    skipped_pushes: list[dict] = []
+    trusted_skipped: list[dict] = []
+    for path in paths:
+        data = json.loads(path.read_text())
+        pulled += len(data.get("pulled", []))
+        pushed += len(data.get("pushed", []))
+        job_batches = data.get("batches", [])
+        batches += len(job_batches)
+        for batch in job_batches:
+            if batch.get("bst_startup_seconds") is not None:
+                startup_values.append(float(batch["bst_startup_seconds"]))
+        skips = data.get("skipped_pushes", [])
+        skipped_pushes.extend(skips)
+        if data.get("trusted_ref"):
+            trusted_skipped.extend(skips)
+    total_startup = round(sum(startup_values), 2)
+    avg_startup = round(total_startup / len(startup_values), 2) if startup_values else 0.0
+    return {
+        "pulled": pulled,
+        "pushed": pushed,
+        "batches": batches,
+        "bst_startup_total_seconds": total_startup,
+        "bst_startup_avg_seconds": avg_startup,
+        "skipped_pushes": skipped_pushes,
+        "trusted_skipped_pushes": trusted_skipped,
+    }
 
 
 def gh_json(path: str) -> dict:
@@ -302,6 +356,9 @@ def main(argv=None) -> int:
     if args.logs:
         logs = sorted(p for p in args.logs.rglob("logs/build-*.log"))
         result["builds"] = summarize_builds(parse_build_logs(logs))
+        ec_reports = sorted(args.logs.rglob("element-cache-*.json"))
+        if ec_reports:
+            result["element_cache"] = summarize_element_cache(ec_reports)
         reports = list(args.logs.rglob("plan-report.json"))
         if reports:
             rep = json.loads(reports[0].read_text())

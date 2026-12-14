@@ -241,6 +241,15 @@ on:
         required: false
         type: string
         default: ''
+      element_cache:
+        description: >-
+          Store and restore each element's own BuildStream artifact on GHCR
+          (ghcr.io/<owner>/<repo>-bst-cache:<cache_key>) using the sidecar
+          driver (scripts/element_cache.py), instead of whole-CAS stage
+          tarballs. Default false leaves caller runs and tags unchanged.
+        required: false
+        type: boolean
+        default: false
     outputs:
       matrix_keys:
         description: >-
@@ -278,6 +287,8 @@ env:
   DELTA_CHUNK_ARCHIVES: ${{ inputs.delta_chunk_archives }}
   CAS_SHARDS: ${{ inputs.cas_shards }}
   CORE_OVERFLOW_JOBS: ${{ inputs.core_overflow_jobs }}
+  ELEMENT_CACHE: ${{ inputs.element_cache }}
+  ELEMENT_CACHE_TRUSTED: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
   # Names this run's core_overflow archives. They get no :latest tag: the next
   # run's core resumes from its own partial CAS, and a skipped overflow job
   # must not leave an old archive for build_final to restore.
@@ -513,15 +524,26 @@ jobs:
         run: |
           set -uo pipefail
           echo "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin > /dev/null 2>&1 || true
-          base="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}"
-          if python3 .bst-ci/scripts/cached_stages.py "$base" "$MATRIX_JSON" > "$RUNNER_TEMP/cached.txt"
-          then
-            cat "$RUNNER_TEMP/cached.txt" >> "$GITHUB_OUTPUT"
-            cat "$RUNNER_TEMP/cached.txt" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ELEMENT_CACHE" = "true" ]; then
+            if python3 .bst-ci/scripts/element_cache.py cached-stages "$GITHUB_REPOSITORY" "$MATRIX_JSON" plan-show.txt > "$RUNNER_TEMP/cached.txt"
+            then
+              cat "$RUNNER_TEMP/cached.txt" >> "$GITHUB_OUTPUT"
+              cat "$RUNNER_TEMP/cached.txt" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::could not ask GHCR for cached elements; every stage runs"
+              python3 -c 'import json, os; d = json.load(open(os.environ["MATRIX_JSON"])); e = d.get("early", []); print("early_keys=" + json.dumps(e)); print("late_keys=" + json.dumps([c for c in d["matrix"] if c not in e])); print("core_cached=false"); print("core_tag=latest")' >> "$GITHUB_OUTPUT"
+            fi
           else
-            # The lookup itself failed: run every stage, as before this step.
-            echo "::warning::could not ask GHCR for cached stages; every stage runs"
-            python3 -c 'import json, os; d = json.load(open(os.environ["MATRIX_JSON"])); e = d.get("early", []); print("early_keys=" + json.dumps(e)); print("late_keys=" + json.dumps([c for c in d["matrix"] if c not in e])); print("core_cached=false"); print("core_tag=latest")' >> "$GITHUB_OUTPUT"
+            base="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}"
+            if python3 .bst-ci/scripts/cached_stages.py "$base" "$MATRIX_JSON" > "$RUNNER_TEMP/cached.txt"
+            then
+              cat "$RUNNER_TEMP/cached.txt" >> "$GITHUB_OUTPUT"
+              cat "$RUNNER_TEMP/cached.txt" >> "$GITHUB_STEP_SUMMARY"
+            else
+              # The lookup itself failed: run every stage, as before this step.
+              echo "::warning::could not ask GHCR for cached stages; every stage runs"
+              python3 -c 'import json, os; d = json.load(open(os.environ["MATRIX_JSON"])); e = d.get("early", []); print("early_keys=" + json.dumps(e)); print("late_keys=" + json.dumps([c for c in d["matrix"] if c not in e])); print("core_cached=false"); print("core_tag=latest")' >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       # Report only: compares the round-robin plan with a dependency-aware
@@ -562,7 +584,7 @@ jobs:
       contents: read
       packages: write
     outputs:
-      timed_out: ${{ steps.build.outputs.timed_out }}
+      timed_out: ${{ steps.build.outputs.timed_out || steps.build_ec.outputs.timed_out }}
     env:
       TARGETS: ${{ needs.planning.outputs.core_targets }}
       CORE_TAG: latest
@@ -609,6 +631,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Restore Core Cache from GHCR
+        if: env.ELEMENT_CACHE != 'true'
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
@@ -622,6 +645,7 @@ jobs:
 
       - name: Build Core
         id: build
+        if: env.ELEMENT_CACHE != 'true'
         env:
           BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf
         run: |
@@ -650,9 +674,29 @@ jobs:
           fi
           exit $rc
 
+      - name: Build Core (element cache)
+        id: build_ec
+        if: env.ELEMENT_CACHE == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cache/buildstream logs
+          args=(
+            --bst2-image "$BST2_IMAGE"
+            --workspace "$GITHUB_WORKSPACE"
+            --budget-minutes "$CORE_BUDGET_MINUTES"
+            --log-file "$GITHUB_WORKSPACE/logs/build-core.log"
+            --report-file "$GITHUB_WORKSPACE/logs/element-cache-core.json"
+          )
+          if [ -n "${BST_ARCH:-}" ]; then args+=(--arch "$BST_ARCH"); fi
+          if [ "$SOFT_CORE_BUDGET" = "true" ]; then args+=(--soft-budget); fi
+          if [ "$ELEMENT_CACHE_TRUSTED" = "true" ]; then args+=(--push); else args+=(--read-only); fi
+          # shellcheck disable=SC2086 # TARGETS and EXTRA_CORE_TARGETS are space-separated element lists
+          python3 .bst-ci/scripts/element_cache.py driver \
+            "$GITHUB_REPOSITORY" "$HOME/.cache/buildstream" $TARGETS $EXTRA_CORE_TARGETS "${args[@]}"
+
       - name: Archive and Push Core CAS
         id: push
-        if: always() && steps.build.outputs.cas_unchanged != 'true'
+        if: always() && env.ELEMENT_CACHE != 'true' && steps.build.outputs.cas_unchanged != 'true'
         run: |
           set -euo pipefail
           # The client can exit before its container. Do not stop peer workspaces.
@@ -691,7 +735,7 @@ jobs:
       # it was restored from latest), gets it.
       - name: Tag the core archive with its key
         if: >-
-          !cancelled() && steps.build.outcome == 'success' && steps.build.outputs.timed_out != 'true'
+          !cancelled() && env.ELEMENT_CACHE != 'true' && steps.build.outcome == 'success' && steps.build.outputs.timed_out != 'true'
           && (steps.push.outcome == 'success' || steps.push.outcome == 'skipped')
           && needs.planning.outputs.core_key != ''
         env:
@@ -778,6 +822,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Restore Core Cache from GHCR
+        if: env.ELEMENT_CACHE != 'true'
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
@@ -785,6 +830,17 @@ jobs:
           python3 .bst-ci/scripts/cas_transport.py restore "$CORE_REF" "$HOME/.cache/buildstream"
           # The archive below leaves out what core already has.
           python3 .bst-ci/scripts/cas_transport.py snapshot "$HOME/.cache/buildstream" "$RUNNER_TEMP/core-objects.list"
+
+      - name: Restore core-built element caches
+        if: env.ELEMENT_CACHE == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cache/buildstream
+          args=(--bst2-image "$BST2_IMAGE" --workspace "$GITHUB_WORKSPACE")
+          if [ -n "${BST_ARCH:-}" ]; then args+=(--arch "$BST_ARCH"); fi
+          # shellcheck disable=SC2086 # TARGETS and EXTRA_CORE_TARGETS are space-separated element lists
+          python3 .bst-ci/scripts/element_cache.py restore-deps \
+            "$GITHUB_REPOSITORY" "$HOME/.cache/buildstream" $TARGETS $EXTRA_CORE_TARGETS "${args[@]}"
 
       - name: Find this job's share of core's leftovers
         id: share
@@ -811,7 +867,7 @@ jobs:
 
       - name: Build this job's share
         id: build
-        if: steps.share.outputs.targets != ''
+        if: env.ELEMENT_CACHE != 'true' && steps.share.outputs.targets != ''
         env:
           BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf
           SHARE: ${{ steps.share.outputs.targets }}
@@ -828,10 +884,33 @@ jobs:
           fi
           exit $rc
 
+      - name: Build this job's share (element cache)
+        id: build_ec
+        if: env.ELEMENT_CACHE == 'true' && steps.share.outputs.targets != ''
+        env:
+          SHARE: ${{ steps.share.outputs.targets }}
+          JOB_NAME: ${{ matrix.job }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cache/buildstream logs
+          args=(
+            --bst2-image "$BST2_IMAGE"
+            --workspace "$GITHUB_WORKSPACE"
+            --budget-minutes "$CHUNK_BUDGET_MINUTES"
+            --log-file "$GITHUB_WORKSPACE/logs/build-${JOB_NAME}.log"
+            --report-file "$GITHUB_WORKSPACE/logs/element-cache-${JOB_NAME}.json"
+          )
+          if [ -n "${BST_ARCH:-}" ]; then args+=(--arch "$BST_ARCH"); fi
+          if [ "$SOFT_CHUNK_BUDGET" = "true" ]; then args+=(--soft-budget); fi
+          if [ "$ELEMENT_CACHE_TRUSTED" = "true" ]; then args+=(--push); else args+=(--read-only); fi
+          # shellcheck disable=SC2086 # SHARE is a space-separated element list
+          python3 .bst-ci/scripts/element_cache.py driver \
+            "$GITHUB_REPOSITORY" "$HOME/.cache/buildstream" $SHARE "${args[@]}"
+
       # A cache, not a deliverable: a failed push only means the chunks build
       # this share themselves, so it warns and never fails the job.
       - name: Push this job's CAS to GHCR
-        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != ''
+        if: always() && env.ELEMENT_CACHE != 'true' && steps.build.outcome != 'skipped' && steps.build.outcome != ''
         env:
           JOB_NAME: ${{ matrix.job }}
         run: |
@@ -911,7 +990,7 @@ jobs:
 
       - name: Check GHCR for cached chunk
         id: cache_check
-        if: env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
+        if: env.ELEMENT_CACHE != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CHUNK_CACHE_KEY}"
@@ -962,7 +1041,7 @@ jobs:
             bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Core Cache
-        if: steps.cache_check.outputs.cache_hit != 'true' && env.CHUNK_STAGE != 'early'
+        if: env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true' && env.CHUNK_STAGE != 'early'
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
@@ -978,7 +1057,7 @@ jobs:
       # snapshot, so a delta archive leaves it out: build_final restores
       # these archives itself.
       - name: Restore core overflow caches
-        if: steps.cache_check.outputs.cache_hit != 'true' && env.CHUNK_STAGE != 'early' && env.OVERFLOW_NEEDED != ''
+        if: env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true' && env.CHUNK_STAGE != 'early' && env.OVERFLOW_NEEDED != ''
         run: |
           set -euo pipefail
           for job in $OVERFLOW_NEEDED; do
@@ -995,7 +1074,7 @@ jobs:
       # Before the snapshot, so a delta archive leaves these objects out too:
       # build_final restores every early archive anyway.
       - name: Restore early chunk caches
-        if: steps.cache_check.outputs.cache_hit != 'true' && env.EARLY_NEEDED != ''
+        if: env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true' && env.EARLY_NEEDED != ''
         env:
           CACHE_KEYS: ${{ needs.planning.outputs.cache_keys }}
         run: |
@@ -1015,11 +1094,11 @@ jobs:
           done
 
       - name: Record core CAS objects
-        if: steps.cache_check.outputs.cache_hit != 'true' && env.DELTA_CHUNK_ARCHIVES == 'true' && env.CHUNK_STAGE != 'early'
+        if: env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true' && env.DELTA_CHUNK_ARCHIVES == 'true' && env.CHUNK_STAGE != 'early'
         run: python3 .bst-ci/scripts/cas_transport.py snapshot "$HOME/.cache/buildstream" "$RUNNER_TEMP/core-objects.list"
 
       - name: Restore Chunk Cache (fallback to latest)
-        if: steps.cache_check.outputs.cache_hit != 'true'
+        if: env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
           set -euo pipefail
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
@@ -1031,7 +1110,7 @@ jobs:
 
       - name: Build Chunk
         id: build
-        if: steps.cache_check.outputs.cache_hit != 'true'
+        if: env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true'
         env:
           BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
@@ -1068,8 +1147,31 @@ jobs:
           fi
           exit $rc
 
+      - name: Build Chunk (element cache)
+        id: build_ec
+        if: env.ELEMENT_CACHE == 'true' && steps.cache_check.outputs.cache_hit != 'true'
+        env:
+          CHUNK_NAME: ${{ matrix.chunk }}
+        run: |
+          if [ -z "$TARGETS" ]; then exit 0; fi
+          set -euo pipefail
+          mkdir -p ~/.cache/buildstream logs
+          args=(
+            --bst2-image "$BST2_IMAGE"
+            --workspace "$GITHUB_WORKSPACE"
+            --budget-minutes "$CHUNK_BUDGET_MINUTES"
+            --log-file "$GITHUB_WORKSPACE/logs/build-${CHUNK_NAME}.log"
+            --report-file "$GITHUB_WORKSPACE/logs/element-cache-${CHUNK_NAME}.json"
+          )
+          if [ -n "${BST_ARCH:-}" ]; then args+=(--arch "$BST_ARCH"); fi
+          if [ "$SOFT_CHUNK_BUDGET" = "true" ]; then args+=(--soft-budget); fi
+          if [ "$ELEMENT_CACHE_TRUSTED" = "true" ]; then args+=(--push); else args+=(--read-only); fi
+          # shellcheck disable=SC2086 # TARGETS is a space-separated element list
+          python3 .bst-ci/scripts/element_cache.py driver \
+            "$GITHUB_REPOSITORY" "$HOME/.cache/buildstream" $TARGETS "${args[@]}"
+
       - name: Push Chunk CAS to GHCR
-        if: always() && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
+        if: always() && env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash; timed_out is only ever "true"
           set -euo pipefail
           # Scope shutdown to this job's workspace, including on shared runners.
@@ -1198,7 +1300,7 @@ jobs:
 
       - name: Check GHCR for cached chunk
         id: cache_check
-        if: env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
+        if: env.ELEMENT_CACHE != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CHUNK_CACHE_KEY}"
@@ -1249,7 +1351,7 @@ jobs:
             bst-sources-${{ env.IMAGE_NAME }}-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Restore Core Cache
-        if: steps.cache_check.outputs.cache_hit != 'true' && env.CHUNK_STAGE != 'early'
+        if: env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true' && env.CHUNK_STAGE != 'early'
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
@@ -1265,7 +1367,7 @@ jobs:
       # snapshot, so a delta archive leaves it out: build_final restores
       # these archives itself.
       - name: Restore core overflow caches
-        if: steps.cache_check.outputs.cache_hit != 'true' && env.CHUNK_STAGE != 'early' && env.OVERFLOW_NEEDED != ''
+        if: env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true' && env.CHUNK_STAGE != 'early' && env.OVERFLOW_NEEDED != ''
         run: |
           set -euo pipefail
           for job in $OVERFLOW_NEEDED; do
@@ -1282,7 +1384,7 @@ jobs:
       # Before the snapshot, so a delta archive leaves these objects out too:
       # build_final restores every early archive anyway.
       - name: Restore early chunk caches
-        if: steps.cache_check.outputs.cache_hit != 'true' && env.EARLY_NEEDED != ''
+        if: env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true' && env.EARLY_NEEDED != ''
         env:
           CACHE_KEYS: ${{ needs.planning.outputs.cache_keys }}
         run: |
@@ -1302,11 +1404,11 @@ jobs:
           done
 
       - name: Record core CAS objects
-        if: steps.cache_check.outputs.cache_hit != 'true' && env.DELTA_CHUNK_ARCHIVES == 'true' && env.CHUNK_STAGE != 'early'
+        if: env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true' && env.DELTA_CHUNK_ARCHIVES == 'true' && env.CHUNK_STAGE != 'early'
         run: python3 .bst-ci/scripts/cas_transport.py snapshot "$HOME/.cache/buildstream" "$RUNNER_TEMP/core-objects.list"
 
       - name: Restore Chunk Cache (fallback to latest)
-        if: steps.cache_check.outputs.cache_hit != 'true'
+        if: env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
           set -euo pipefail
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
@@ -1318,7 +1420,7 @@ jobs:
 
       - name: Build Chunk
         id: build
-        if: steps.cache_check.outputs.cache_hit != 'true'
+        if: env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true'
         env:
           BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
@@ -1355,8 +1457,31 @@ jobs:
           fi
           exit $rc
 
+      - name: Build Chunk (element cache)
+        id: build_ec
+        if: env.ELEMENT_CACHE == 'true' && steps.cache_check.outputs.cache_hit != 'true'
+        env:
+          CHUNK_NAME: ${{ matrix.chunk }}
+        run: |
+          if [ -z "$TARGETS" ]; then exit 0; fi
+          set -euo pipefail
+          mkdir -p ~/.cache/buildstream logs
+          args=(
+            --bst2-image "$BST2_IMAGE"
+            --workspace "$GITHUB_WORKSPACE"
+            --budget-minutes "$CHUNK_BUDGET_MINUTES"
+            --log-file "$GITHUB_WORKSPACE/logs/build-${CHUNK_NAME}.log"
+            --report-file "$GITHUB_WORKSPACE/logs/element-cache-${CHUNK_NAME}.json"
+          )
+          if [ -n "${BST_ARCH:-}" ]; then args+=(--arch "$BST_ARCH"); fi
+          if [ "$SOFT_CHUNK_BUDGET" = "true" ]; then args+=(--soft-budget); fi
+          if [ "$ELEMENT_CACHE_TRUSTED" = "true" ]; then args+=(--push); else args+=(--read-only); fi
+          # shellcheck disable=SC2086 # TARGETS is a space-separated element list
+          python3 .bst-ci/scripts/element_cache.py driver \
+            "$GITHUB_REPOSITORY" "$HOME/.cache/buildstream" $TARGETS "${args[@]}"
+
       - name: Push Chunk CAS to GHCR
-        if: always() && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
+        if: always() && env.ELEMENT_CACHE != 'true' && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash; timed_out is only ever "true"
           set -euo pipefail
           # Scope shutdown to this job's workspace, including on shared runners.
