@@ -227,9 +227,10 @@ python3 element_cache.py pull ~/.cache/buildstream "$base" \
 ```
 
 A stage that GHCR already has runs no job, so its elements do not go into the
-element cache. After the restore, the final job has every planned element.
-On a run that is not for a pull request, the final job can push the elements
-that the cache does not have yet. The next runs then find them:
+element cache. Also, the final build can make some planned elements itself.
+After the final build, the final job has every planned element. On a run that
+is not for a pull request, it can push the elements that the cache does not
+have yet. The next runs then find them:
 
 ```bash
 python3 element_cache.py push ~/.cache/buildstream "$base" \
@@ -514,8 +515,8 @@ rules keep what the builds need.
 
 `canary.yml` runs `multirunner-build.yml` three times on a small
 BuildStream project in `tests/canary`
-([#186](https://github.com/tuna-os/bst-ci/issues/186)). Pass 2 must build
-nothing. Pass 3 changes one element, and only that element and the stack that
+([#186](https://github.com/tuna-os/bst-ci/issues/186)). In pass 2, only the
+target can build. Pass 3 changes one element, and only that element and the stack that
 depends on it can build. The elements import `scripts/` and the workflow, so
 a change to the pipeline changes every cache key. See
 [`tests/canary/README.md`](tests/canary/README.md).

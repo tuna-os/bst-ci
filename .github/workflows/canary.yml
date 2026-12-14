@@ -7,7 +7,8 @@ name: Canary
 # multirunner-build.yml, so a pipeline change compiles for real in pass 1.
 #
 #   pass 1  builds all.bst (a, b, c, all). Nothing is asserted.
-#   pass 2  builds all.bst again. Nothing may build.
+#   pass 2  builds all.bst again. Only the target, which the final job
+#           always builds, may build.
 #   pass 3  builds all-perturbed.bst, which replaces c with c2. Only c2 and
 #           all-perturbed may build; a and b must come from the cache. When
 #           pass 1 built everything (a fresh salt), exactly those two build.
@@ -163,10 +164,14 @@ jobs:
             echo "| 3 | ${BUILT3:-nothing} |"
           } >> "$GITHUB_STEP_SUMMARY"
           fail=0
-          if [ -n "$BUILT2" ]; then
-            echo "::error title=Canary pass 2::a second build of the same tree built: $BUILT2"
-            fail=1
-          fi
+          # The final job always builds its target: no stage archive holds
+          # it (ci-build-matrix.py keeps it out of the chunks), as in callers.
+          for element in $BUILT2; do
+            if [ "$element" != all ]; then
+              echo "::error title=Canary pass 2::a second build of the same tree built $element"
+              fail=1
+            fi
+          done
           for element in $BUILT3; do
             case "$element" in
               c2|all-perturbed) ;;
