@@ -330,3 +330,42 @@ def test_plan_keys_name_every_planned_element(tmp_path):
 def test_nothing_to_build_writes_empty_plan_keys(tmp_path):
     run_matrix(tmp_path, ["target.bst||cached||key1"], target="target.bst", num_chunks=1, core_split=1)
     assert (tmp_path / "plan-keys.txt").read_text() == ""
+
+
+def test_final_keys_name_the_peeled_sinks(tmp_path):
+    # single_owner peels the cheap aggregate off for the final job, so no
+    # build job makes it; final-keys.txt names it for the caller's pull.
+    plan = [_framed("base.bst", "wait", "kb")]
+    plan += [_framed(f"a{i}.bst", "wait", f"k{i}", build=["base.bst"]) for i in range(1, 5)]
+    plan += [
+        _framed("agg.bst", "wait", "kg", build=[f"a{i}.bst" for i in range(1, 5)]),
+        _framed("tool.bst", "wait", "kt"),
+        _framed("target.bst", "wait", "kx", build=["agg.bst", "tool.bst"]),
+    ]
+    minutes = {"base.bst": 1, "agg.bst": 1, "tool.bst": 1}
+    minutes.update({f"a{i}.bst": 10 for i in range(1, 5)})
+    (tmp_path / "times.json").write_text(json.dumps({"seconds": {n: [m * 60] for n, m in minutes.items()}}))
+    data, err = run_matrix_env(
+        tmp_path, plan, "target.bst", 4, 200,
+        {"PLAN_STRATEGY": "single_owner", "PLAN_TIMES": str(tmp_path / "times.json")},
+    )
+    assert "final job builds agg.bst" in err
+    assert "agg.bst" not in " ".join(data["matrix"].values()).split() + data["core"].split()
+    assert (tmp_path / "final-keys.txt").read_text() == "agg.bst=kg\n"
+    assert "agg.bst=kg\n" in (tmp_path / "plan-keys.txt").read_text()
+
+
+def test_final_keys_empty_when_every_element_has_a_job(tmp_path):
+    run_matrix(
+        tmp_path,
+        ["core/glibc.bst||wait||key1", "leaf/a.bst||wait||key2", "target.bst||wait||key3"],
+        target="target.bst",
+        num_chunks=1,
+        core_split=1,
+    )
+    assert (tmp_path / "final-keys.txt").read_text() == ""
+
+
+def test_nothing_to_build_writes_empty_final_keys(tmp_path):
+    run_matrix(tmp_path, ["target.bst||cached||key1"], target="target.bst", num_chunks=1, core_split=1)
+    assert (tmp_path / "final-keys.txt").read_text() == ""

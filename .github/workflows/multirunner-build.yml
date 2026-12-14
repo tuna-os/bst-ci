@@ -285,6 +285,13 @@ on:
           when element_cache is on; empty otherwise. These are the keys the
           per-element cache holds.
         value: ${{ jobs.planning.outputs.element_keys }}
+      final_element_keys:
+        description: >-
+          The part of element_keys that no build job makes, because the
+          caller's final job builds it (single_owner's peeled sinks). A final
+          job that pulls element_keys can expect these to be missing, so it
+          need not restore stage archives for them.
+        value: ${{ jobs.planning.outputs.final_element_keys }}
       core_tag:
         description: >-
           Tag of the core CAS archive to restore: the exact core key when the
@@ -352,6 +359,7 @@ jobs:
       final_matrix_keys: ${{ steps.overflow.outputs.final_matrix_keys }}
       final_cache_keys: ${{ steps.overflow.outputs.final_cache_keys }}
       element_keys: ${{ steps.matrix.outputs.element_keys }}
+      final_element_keys: ${{ steps.matrix.outputs.final_element_keys }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -495,6 +503,10 @@ jobs:
           if [ "$ELEMENT_CACHE" = true ] && [ -f plan-keys.txt ]; then
             echo "element_keys=$(tr '\n' ' ' < plan-keys.txt)" >> "$GITHUB_OUTPUT"
             echo "Element cache keys: $(wc -l < plan-keys.txt)"
+            if [ -f final-keys.txt ]; then
+              echo "final_element_keys=$(tr '\n' ' ' < final-keys.txt)" >> "$GITHUB_OUTPUT"
+              echo "Planned elements only the final job builds: $(wc -l < final-keys.txt)"
+            fi
           fi
 
       # Names the build_core_overflow jobs, and the chunk lists build_final
@@ -579,6 +591,7 @@ jobs:
             plan-show.txt
             plan-artifacts.txt
             plan-keys.txt
+            final-keys.txt
           retention-days: 30
           if-no-files-found: ignore
 
