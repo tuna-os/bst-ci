@@ -36,7 +36,9 @@ BLOCK = 1024 * 1024
 
 def write_object(source, target, member, digest):
     """Write one object; return False when its content is not `digest`."""
-    temporary = f"{target}.part"
+    # One name per process: element_cache.py pulls several bundles at once,
+    # and two bundles can hold the same object.
+    temporary = f"{target}.part.{os.getpid()}"
     sha = hashlib.sha256()
     try:
         with open(temporary, "wb") as out:
