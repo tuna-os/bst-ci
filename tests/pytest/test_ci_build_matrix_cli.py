@@ -323,7 +323,8 @@ def test_plan_keys_name_every_planned_element(tmp_path):
         num_chunks=1,
         core_split=1,
     )
-    assert (tmp_path / "plan-keys.txt").read_text() == "core/glibc.bst=key1\ntarget.bst=key3\n"
+    # The final target is left out: only the final job builds it.
+    assert (tmp_path / "plan-keys.txt").read_text() == "core/glibc.bst=key1\n"
 
 
 def test_nothing_to_build_writes_empty_plan_keys(tmp_path):

@@ -349,7 +349,7 @@ def main():
         else:
             print(f"PLAN_AVAILABILITY file {availability} not found; planning without it", file=sys.stderr)
     print(f"Found {len(elements)} elements to build", file=sys.stderr)
-    write_plan_keys(elements)
+    write_plan_keys([e for e in elements if e["name"] != target])
 
     if not elements:
         # Nothing to build -- emit empty matrix
@@ -450,7 +450,8 @@ def write_plan_keys(elements: list[dict], path: str = "plan-keys.txt") -> None:
     """Write `name=key` for every planned element (element_cache, bst-ci#187).
 
     These are the elements no remote cache has: the ones the per-element
-    GHCR cache keeps, and the ones a final job pulls from it.
+    GHCR cache keeps, and the ones a final job pulls from it. The caller
+    leaves out the final target, which only the final job builds.
     """
     try:
         with open(path, "w") as f:
