@@ -1,0 +1,84 @@
+name: Cache retention report (reusable)
+
+# Says how many versions of the caller's GHCR cache packages are old enough
+# to delete: stage archives (`cache-<image>-<stage>`) and per-element
+# artifacts (`bst-cache-<image>`, element_cache). Report-only: it deletes
+# nothing (tuna-os/bst-ci#188). Deletion is a later decision from these
+# reports; scripts/cache_retention.py has a `--delete` mode for it.
+#
+# Kept: the `latest` tag, versions from the last `grace_days` days, and the
+# `keep_newest` newest tagged versions of each package. Only package names
+# that end in `cache-*` or `bst-cache-*` are read; a published image is
+# refused even when listed.
+#
+# Caller example (weekly, plus by hand):
+#
+#   on:
+#     schedule:
+#       - cron: '17 4 * * 1'
+#     workflow_dispatch:
+#   jobs:
+#     retention:
+#       uses: tuna-os/bst-ci/.github/workflows/cache-retention.yml@<sha> # main
+#       permissions:
+#         contents: read
+#         packages: read
+#       with:
+#         packages: >-
+#           brussels/cache-brussels-core brussels/bst-cache-brussels
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: 'Space-separated GHCR package names, as GitHub shows them (owner/repo is implied)'
+        required: true
+        type: string
+      grace_days:
+        description: 'Keep every version updated within this many days'
+        required: false
+        type: string
+        default: '7'
+      keep_newest:
+        description: 'Keep this many of the newest tagged versions of each package'
+        required: false
+        type: string
+        default: '3'
+      keep_tags:
+        description: 'Comma-separated tags that are always kept'
+        required: false
+        type: string
+        default: 'latest'
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PACKAGES: ${{ inputs.packages }}
+      GRACE_DAYS: ${{ inputs.grace_days }}
+      KEEP_NEWEST: ${{ inputs.keep_newest }}
+      KEEP_TAGS: ${{ inputs.keep_tags }}
+    steps:
+      - name: Checkout bst-ci scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: tuna-os/bst-ci
+          ref: ${{ job.workflow_sha }}
+          path: .bst-ci
+          persist-credentials: false
+
+      - name: Report deletable cache versions
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086 # PACKAGES is a space-separated list
+          python3 -I .bst-ci/scripts/cache_retention.py "$GITHUB_REPOSITORY_OWNER" $PACKAGES \
+            --grace-days "$GRACE_DAYS" --keep-newest "$KEEP_NEWEST" --keep-tags "$KEEP_TAGS" \
+            --summary "$GITHUB_STEP_SUMMARY"
