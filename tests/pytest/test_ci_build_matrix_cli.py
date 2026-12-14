@@ -312,3 +312,20 @@ def test_early_chunks_off_keeps_the_plan(tmp_path):
     assert sorted(default["matrix"].values()) == ["apps.bst", "boot.bst kernel.bst"] or sorted(
         default["matrix"].values()
     ) == ["apps.bst", "kernel.bst boot.bst"]
+
+
+def test_plan_keys_name_every_planned_element(tmp_path):
+    # element_cache (bst-ci#187) pushes and pulls exactly these keys.
+    run_matrix(
+        tmp_path,
+        ["core/glibc.bst||wait||key1", "leaf/a.bst||cached||key2", "target.bst||wait||key3"],
+        target="target.bst",
+        num_chunks=1,
+        core_split=1,
+    )
+    assert (tmp_path / "plan-keys.txt").read_text() == "core/glibc.bst=key1\ntarget.bst=key3\n"
+
+
+def test_nothing_to_build_writes_empty_plan_keys(tmp_path):
+    run_matrix(tmp_path, ["target.bst||cached||key1"], target="target.bst", num_chunks=1, core_split=1)
+    assert (tmp_path / "plan-keys.txt").read_text() == ""

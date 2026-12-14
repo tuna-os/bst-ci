@@ -349,6 +349,7 @@ def main():
         else:
             print(f"PLAN_AVAILABILITY file {availability} not found; planning without it", file=sys.stderr)
     print(f"Found {len(elements)} elements to build", file=sys.stderr)
+    write_plan_keys(elements)
 
     if not elements:
         # Nothing to build -- emit empty matrix
@@ -443,6 +444,19 @@ def main():
 
     print(json.dumps(result))
     write_report(raw, target, num_chunks, core_split)
+
+
+def write_plan_keys(elements: list[dict], path: str = "plan-keys.txt") -> None:
+    """Write `name=key` for every planned element (element_cache, bst-ci#187).
+
+    These are the elements no remote cache has: the ones the per-element
+    GHCR cache keeps, and the ones a final job pulls from it.
+    """
+    try:
+        with open(path, "w") as f:
+            f.writelines(f"{e['name']}={e['key']}\n" for e in elements if e.get("key"))
+    except OSError as exc:
+        print(f"plan keys not written: {exc!r}", file=sys.stderr)
 
 
 def write_report(raw: str, target: str, num_chunks: int, core_split: int) -> None:

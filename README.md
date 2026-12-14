@@ -194,6 +194,38 @@ goes from 3 h 00 min to 1 h 39 min. Use it with `plan_strategy:
 single_owner`. The caller's final job restores every chunk in `matrix_keys`,
 and the early chunks are in that list.
 
+### Keep each element as its own cache entry
+
+`element_cache` (default `false`) keeps a second cache next to the stage
+archives: one OCI artifact for each element, at
+`ghcr.io/<owner>/<repo>/bst-cache-<image>:<cache key>`
+([#187](https://github.com/tuna-os/bst-ci/issues/187)). Each build job runs
+`scripts/element_cache.py watch` in the background. When an element is in
+the local cache, the script pushes it. Thus a job that stops keeps the
+elements that it completed. The first pass also pushes the job's own targets
+that the restored archives hold.
+
+An entry holds the artifact ref and the CAS objects of the artifact. These
+are the objects that BuildStream needs to use it as a dependency: the files,
+the metadata, the public data and the logs. An entry does not hold the build
+tree or the sources.
+
+The script pushes only the elements in the plan, which are the elements that no remote
+cache has. It does not push a failed build. A registry error gives a warning
+and does not stop the build. Runs for pull requests do not push.
+
+The stage archives do not change. The workflow output `element_keys` lists
+the planned elements as `element=key`. The final job of a caller can pull
+them, and then restore the stage archives only if keys are missing:
+
+```bash
+tr ' ' '\n' <<<"$ELEMENT_KEYS" > plan-keys.txt
+base=$(python3 element_cache.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "")
+python3 element_cache.py pull ~/.cache/buildstream "$base" \
+  --plan-keys plan-keys.txt --missing missing.txt
+[ -s missing.txt ] && restore_the_stage_archives
+```
+
 ### Spread core's leftovers when core runs out of time
 
 `core_overflow_jobs` (default `0`) starts that many `build_core_overflow`
@@ -211,6 +243,14 @@ again. On tromso run 48480773363 the chunks made 251 builds of 131 elements.
 They built 99 of them twice, and three chunks ran out of time. The final job
 then built the 164 missing elements on one runner, for about 4 hours. The jobs use `chunk_budget_minutes`,
 `chunk_timeout_minutes` and `soft_chunk_budget`, as the chunks do.
+
+### Call the workflow more than once in a run
+
+`artifact_suffix` (default empty) goes at the end of the names of the
+`plan-report` and `build-logs` artifacts. Artifact names must be different in
+one run. Thus a workflow that calls `multirunner-build.yml` two or more times
+must set a different suffix for each call. The canary uses `-pass1`, `-pass2`
+and `-pass3`.
 
 ### Stop the run after a chunk fails
 
@@ -430,6 +470,45 @@ jobs:
     with:
       run_id: ${{ github.event.workflow_run.id }}
 ```
+
+### Report old cache versions
+
+`cache-retention.yml` is a reusable workflow. It counts the versions of the
+cache packages of a caller and tells which versions are old enough to
+delete ([#188](https://github.com/tuna-os/bst-ci/issues/188)). It does not
+delete. It keeps these versions:
+
+- the versions with the tag `latest`;
+- the versions from the last `grace_days` days (default 7);
+- the `keep_newest` newest versions with a tag (default 3).
+
+It reads only packages with a name that starts with `cache-` or
+`bst-cache-`. It refuses the name of a published image.
+
+```yaml
+jobs:
+  retention:
+    uses: tuna-os/bst-ci/.github/workflows/cache-retention.yml@<sha> # main
+    permissions:
+      contents: read
+      packages: read
+    with:
+      packages: brussels/cache-brussels-core brussels/bst-cache-brussels
+```
+
+`scripts/cache_retention.py --delete` deletes the old versions. It needs a
+token that can delete packages. Use it only after the reports show that the
+rules keep what the builds need.
+
+### Canary for the cache
+
+`canary.yml` runs `multirunner-build.yml` three times on a small
+BuildStream project in `tests/canary`
+([#186](https://github.com/tuna-os/bst-ci/issues/186)). Pass 2 must build
+nothing. Pass 3 changes one element, and only that element and the stack that
+depends on it can build. The elements import `scripts/` and the workflow, so
+a change to the pipeline changes every cache key. See
+[`tests/canary/README.md`](tests/canary/README.md).
 
 ### Chunkify an image
 

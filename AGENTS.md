@@ -125,6 +125,23 @@ left truncated objects, each archive carried them on, and a short libLLVM
 killed clang with SIGBUS (brussels run 45560680452). BuildStream trusts the
 name, so nothing else finds such an object.
 
+`scripts/element_cache.py` is the per-element cache (`element_cache`,
+#187): one GHCR tag per artifact key at `bst-cache-<image><arch>`, pushed by a
+background `watch` in every build job and pulled by a caller's final job. It
+reads BuildStream's artifact protos with its own wire-format reader (no
+protobuf module in the runner's Python). The fields it needs are the ones
+`Artifact.query_cache` checks in BuildStream 2.7; check them again when the
+bst2 image moves to a new BuildStream minor version. It pushes only keys in
+the plan (`plan-keys.txt` from ci-build-matrix.py) and never on
+`pull_request` runs.
+
+`canary.yml` (#186) is the integration test that this repository can run
+itself. Its project is `tests/canary`, but `project.conf`,
+`buildstream-ci.conf` and `Justfile` sit at the repository root because
+`multirunner-build.yml` builds the caller's root project. Do not delete them
+as clutter. `cache-retention.yml` (#188) reports old cache versions and
+deletes nothing.
+
 `scripts/cas_bootstrap.py` is the read-only side for a developer machine: it
 downloads those archives with an anonymous pull token, checks the layer
 digest, and extracts them into a local BuildStream cache. It imports the
