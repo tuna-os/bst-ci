@@ -66,4 +66,17 @@ def test_outputs_are_github_step_outputs(tmp_path, capsys, monkeypatch):
         "late_keys=[]",
         "core_cached=false",
         "core_tag=latest",
+        "final_cached=false",
     ]
+
+
+def test_final_cached_tracks_final_key_on_ghcr():
+    data = {**DATA, "final_key": "529ddb0d1111"}
+    present = {f"{BASE}-final:529ddb0d1111"}
+    assert cs.plan(BASE, data, run=fake_registry(present))["final_cached"] is True
+
+    changed = {**DATA, "final_key": "529ddb0d2222"}
+    assert cs.plan(BASE, changed, run=fake_registry(present))["final_cached"] is False
+
+    empty = {**DATA, "final_key": ""}
+    assert cs.plan(BASE, empty, run=fake_registry({f"{BASE}-final:"}))["final_cached"] is False

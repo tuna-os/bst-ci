@@ -283,10 +283,71 @@ class TestMainInProcess:
         data = __import__("json").loads(capsys.readouterr().out)
         assert data["core"] == "core/glibc.bst core/systemd.bst"
         assert data["final"] == "target.bst"
+        assert data["final_key"] == "key6"
         all_chunk_targets = " ".join(data["matrix"].values())
         assert "target.bst" not in all_chunk_targets
         assert len(data["matrix"]) == 3
         assert set(data["cache_keys"].keys()) == set(data["matrix"].keys())
+
+
+class TestComputeFinalKey:
+    """Tests for compute_final_key() and extra final target queries."""
+
+    def test_single_target_returns_exact_full_key(self):
+        raw = "@@BSTCI@@target.bst||wait||529ddb0dabcd||[]||[]@@END@@\n"
+        assert ci_build_matrix.compute_final_key(raw, "target.bst") == "529ddb0dabcd"
+
+    def test_extra_targets_fold_into_final_key_and_detect_changes(self):
+        raw_base = (
+            "@@BSTCI@@oci/xfce-linux.bst||wait||529ddb0d1111||[]||[]@@END@@\n"
+            "@@BSTCI@@oci/layers/brussels-retro.bst||wait||abcd0001||[]||[]@@END@@\n"
+        )
+        raw_changed_variant = raw_base.replace("abcd0001", "abcd0002")
+        raw_changed_final = raw_base.replace("529ddb0d1111", "529ddb0d2222")
+        k1 = ci_build_matrix.compute_final_key(
+            raw_base, "oci/xfce-linux.bst", ["oci/layers/brussels-retro.bst"]
+        )
+        k2 = ci_build_matrix.compute_final_key(
+            raw_changed_variant, "oci/xfce-linux.bst", ["oci/layers/brussels-retro.bst"]
+        )
+        k3 = ci_build_matrix.compute_final_key(
+            raw_changed_final, "oci/xfce-linux.bst", ["oci/layers/brussels-retro.bst"]
+        )
+        assert k1.startswith("529ddb0d1111-")
+        assert len({k1, k2, k3}) == 3
+
+    def test_missing_target_or_variant_key_returns_empty(self):
+        raw = "@@BSTCI@@oci/xfce-linux.bst||wait||529ddb0d1111||[]||[]@@END@@\n"
+        assert ci_build_matrix.compute_final_key(raw, "missing.bst") == ""
+        assert (
+            ci_build_matrix.compute_final_key(
+                raw, "oci/xfce-linux.bst", ["oci/layers/brussels-retro.bst"]
+            )
+            == ""
+        )
+
+    def test_read_plan_output_queries_extra_targets_with_deps_none(self, monkeypatch):
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            name = command[-1]
+            return subprocess.CompletedProcess(
+                command, 0, stdout=f"@@BSTCI@@{name}||wait||k-{name}||[]||[]@@END@@\n"
+            )
+
+        monkeypatch.setattr(ci_build_matrix.subprocess, "run", fake_run)
+        raw = ci_build_matrix.read_plan_output(
+            "oci/xfce-linux.bst", extra_targets=["oci/layers/brussels-retro.bst"]
+        )
+        assert len(calls) == 2
+        assert "--deps" in calls[1] and calls[1][calls[1].index("--deps") + 1] == "none"
+        assert calls[1][-1] == "oci/layers/brussels-retro.bst"
+        keys = ci_build_matrix.all_keys_from_output(raw)
+        assert keys == {
+            "oci/xfce-linux.bst": "k-oci/xfce-linux.bst",
+            "oci/layers/brussels-retro.bst": "k-oci/layers/brussels-retro.bst",
+        }
 
     def test_nothing_to_build_emits_empty_matrix(self, tmp_path, monkeypatch, capsys):
         (tmp_path / "build-plan.txt").write_text("target.bst||cached||key1\n")
