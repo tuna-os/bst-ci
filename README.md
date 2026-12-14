@@ -212,6 +212,18 @@ They built 99 of them twice, and three chunks ran out of time. The final job
 then built the 164 missing elements on one runner, for about 4 hours. The jobs use `chunk_budget_minutes`,
 `chunk_timeout_minutes` and `soft_chunk_budget`, as the chunks do.
 
+### Cache each element on GHCR
+
+`element_cache` (default `false`) keeps one bundle for each element at
+`ghcr.io/<owner>/<repo>-bst-cache:<cache_key>` instead of whole-CAS tarballs.
+`scripts/element_cache.py` runs the sidecar loop. It pulls dependency bundles
+from GHCR, builds the largest ready set, and pushes each new bundle when its
+element finishes. It reuses `cas_transport.py` and `cas_untar.py` for
+resumable download and digest checks. It pushes only from trusted refs
+(default branch, schedule, and dispatch); pull requests stay read-only.
+Callers that enable this input run `element_cache.py restore-deps` in
+`build_final` to pull only the bundles that the final target needs.
+
 ### Stop the run after a chunk fails
 
 `fail_fast` (default `false`) sets `fail-fast` on the chunk matrix. When one
