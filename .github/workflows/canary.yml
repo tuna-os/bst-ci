@@ -1,0 +1,180 @@
+name: Canary
+
+# Three passes of the real multirunner-build.yml over a tiny BuildStream
+# project, the regression test for cache reuse (tuna-os/bst-ci#186, #142
+# step 3; modelled on projectbluefin/utah-packages canary.yml). The project
+# is tests/canary: import elements salted with scripts/ and this repository's
+# multirunner-build.yml, so a pipeline change compiles for real in pass 1.
+#
+#   pass 1  builds all.bst (a, b, c, all). Nothing is asserted.
+#   pass 2  builds all.bst again. Nothing may build.
+#   pass 3  builds all-perturbed.bst, which replaces c with c2. Only c2 and
+#           all-perturbed may build; a and b must come from the cache. When
+#           pass 1 built everything (a fresh salt), exactly those two build.
+#
+# The caches are this repository's GHCR packages `cache-canary-*` and
+# `bst-cache-canary`, never a caller's. CI-light: it runs only when the
+# pipeline or the canary changes, and on demand.
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/multirunner-build.yml'
+      - '.github/workflows/canary.yml'
+      - '.github/workflows/canary-final.yml'
+      - 'scripts/cas_transport.py'
+      - 'scripts/cas_untar.py'
+      - 'scripts/element_cache.py'
+      - 'scripts/ci-build-matrix.py'
+      - 'scripts/graph_plan.py'
+      - 'scripts/cached_stages.py'
+      - 'tests/canary/**'
+      - 'project.conf'
+      - 'buildstream-ci.conf'
+      - 'Justfile'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/multirunner-build.yml'
+      - '.github/workflows/canary.yml'
+      - '.github/workflows/canary-final.yml'
+      - 'scripts/cas_transport.py'
+      - 'scripts/cas_untar.py'
+      - 'scripts/element_cache.py'
+      - 'scripts/ci-build-matrix.py'
+      - 'scripts/graph_plan.py'
+      - 'scripts/cached_stages.py'
+      - 'tests/canary/**'
+      - 'project.conf'
+      - 'buildstream-ci.conf'
+      - 'Justfile'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The passes share GHCR tags; two canaries at once would race on them.
+concurrency:
+  group: canary
+  cancel-in-progress: false
+
+jobs:
+  pass1:
+    uses: ./.github/workflows/multirunner-build.yml  # zizmor: ignore[self-repository] the canary must run this commit's workflow
+    permissions:
+      contents: read
+      packages: write
+    with:
+      image_name: canary
+      bst_target: all.bst
+      num_chunks: '2'
+      core_split: '1'
+      element_cache: true
+      artifact_suffix: -pass1
+
+  final1:
+    needs: pass1
+    uses: ./.github/workflows/canary-final.yml  # zizmor: ignore[self-repository] the canary must run this commit's workflow
+    permissions:
+      contents: read
+      packages: read
+    with:
+      pass: '1'
+      target: all.bst
+      matrix_keys: ${{ needs.pass1.outputs.matrix_keys }}
+      cache_keys: ${{ needs.pass1.outputs.cache_keys }}
+      core_tag: ${{ needs.pass1.outputs.core_tag || 'latest' }}
+      element_keys: ${{ needs.pass1.outputs.element_keys }}
+
+  pass2:
+    needs: final1
+    uses: ./.github/workflows/multirunner-build.yml  # zizmor: ignore[self-repository] the canary must run this commit's workflow
+    permissions:
+      contents: read
+      packages: write
+    with:
+      image_name: canary
+      bst_target: all.bst
+      num_chunks: '2'
+      core_split: '1'
+      element_cache: true
+      artifact_suffix: -pass2
+
+  final2:
+    needs: pass2
+    uses: ./.github/workflows/canary-final.yml  # zizmor: ignore[self-repository] the canary must run this commit's workflow
+    permissions:
+      contents: read
+      packages: read
+    with:
+      pass: '2'
+      target: all.bst
+      matrix_keys: ${{ needs.pass2.outputs.matrix_keys }}
+      cache_keys: ${{ needs.pass2.outputs.cache_keys }}
+      core_tag: ${{ needs.pass2.outputs.core_tag || 'latest' }}
+      element_keys: ${{ needs.pass2.outputs.element_keys }}
+
+  pass3:
+    needs: final2
+    uses: ./.github/workflows/multirunner-build.yml  # zizmor: ignore[self-repository] the canary must run this commit's workflow
+    permissions:
+      contents: read
+      packages: write
+    with:
+      image_name: canary
+      bst_target: all-perturbed.bst
+      num_chunks: '2'
+      core_split: '1'
+      element_cache: true
+      artifact_suffix: -pass3
+
+  final3:
+    needs: pass3
+    uses: ./.github/workflows/canary-final.yml  # zizmor: ignore[self-repository] the canary must run this commit's workflow
+    permissions:
+      contents: read
+      packages: read
+    with:
+      pass: '3'
+      target: all-perturbed.bst
+      matrix_keys: ${{ needs.pass3.outputs.matrix_keys }}
+      cache_keys: ${{ needs.pass3.outputs.cache_keys }}
+      core_tag: ${{ needs.pass3.outputs.core_tag || 'latest' }}
+      element_keys: ${{ needs.pass3.outputs.element_keys }}
+
+  verify:
+    needs: [final1, final2, final3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      BUILT1: ${{ needs.final1.outputs.built }}
+      BUILT2: ${{ needs.final2.outputs.built }}
+      BUILT3: ${{ needs.final3.outputs.built }}
+    steps:
+      - name: Check what each pass built
+        run: |
+          set -euo pipefail
+          {
+            echo "| Pass | Built |"
+            echo "|---|---|"
+            echo "| 1 | ${BUILT1:-nothing} |"
+            echo "| 2 | ${BUILT2:-nothing} |"
+            echo "| 3 | ${BUILT3:-nothing} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          fail=0
+          if [ -n "$BUILT2" ]; then
+            echo "::error title=Canary pass 2::a second build of the same tree built: $BUILT2"
+            fail=1
+          fi
+          for element in $BUILT3; do
+            case "$element" in
+              c2|all-perturbed) ;;
+              *) echo "::error title=Canary pass 3::$element built again; only c2 and all-perturbed may build"; fail=1 ;;
+            esac
+          done
+          if [ "$BUILT1" = "a all b c" ] && [ "$BUILT3" != "all-perturbed c2" ]; then
+            echo "::error title=Canary pass 3::with a fresh salt pass 3 must build exactly c2 and all-perturbed, built: ${BUILT3:-nothing}"
+            fail=1
+          fi
+          exit $fail
