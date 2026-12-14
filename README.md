@@ -226,6 +226,16 @@ python3 element_cache.py pull ~/.cache/buildstream "$base" \
 [ -s missing.txt ] && restore_the_stage_archives
 ```
 
+A stage that GHCR already has runs no job, so its elements do not go into the
+element cache. After the restore, the final job has every planned element.
+On a run that is not for a pull request, the final job can push the elements
+that the cache does not have yet. The next runs then find them:
+
+```bash
+python3 element_cache.py push ~/.cache/buildstream "$base" \
+  --plan-keys plan-keys.txt --own-keys plan-keys.txt
+```
+
 ### Spread core's leftovers when core runs out of time
 
 `core_overflow_jobs` (default `0`) starts that many `build_core_overflow`

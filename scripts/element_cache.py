@@ -395,11 +395,25 @@ def save_state(path, done):
         Path(path).write_text("".join(f"{k}\n" for k in sorted(done)))
 
 
-def push(cache_dir, base_ref, plan_keys, own_keys=(), state=None, dry_run=False, tags=None, pusher=None):
+PUSH_PARALLEL = 4
+
+
+def push(
+    cache_dir,
+    base_ref,
+    plan_keys,
+    own_keys=(),
+    state=None,
+    dry_run=False,
+    tags=None,
+    pusher=None,
+    parallel=PUSH_PARALLEL,
+):
     """Push every planned artifact in `cache_dir` that the registry lacks.
 
     Returns (pushed, skipped) counts. `tags` is the registry's tag set; it is
-    fetched when None, and on a failed listing nothing is pushed.
+    fetched when None, and on a failed listing nothing is pushed. Up to
+    `parallel` bundles are written and pushed at the same time.
     """
     pusher = pusher or oras_push
     done = load_state(state)
@@ -417,42 +431,55 @@ def push(cache_dir, base_ref, plan_keys, own_keys=(), state=None, dry_run=False,
         tags = remote_tags(base_ref)
         if tags is None:
             return 0, len(candidates)
-    pushed = skipped = 0
-    with tempfile.TemporaryDirectory(prefix="element-cache-") as tmp:
-        for key, ref_path in candidates:
-            if key in tags:
-                done.add(key)
-                continue
-            path = os.path.join(tmp, f"{key}.tar.zst")
+    for key, _ in candidates:
+        if key in tags:
+            done.add(key)
+    candidates = [c for c in candidates if c[0] not in tags]
+
+    def one(candidate, tmp):
+        """'pushed', 'done' (nothing to push) or 'skipped' (retry later)."""
+        key, ref_path = candidate
+        path = os.path.join(tmp, f"{key}.tar.zst")
+        try:
             try:
                 with open(path, "wb") as out:
                     members = bundle(cache_dir, ref_path, out)
             except ValueError as error:
                 print(f"element cache: {ref_path} not pushed: {error}", flush=True)
-                done.add(key)
-                continue
+                return "done"
             except Incomplete as missing:
                 warn(f"element cache: {ref_path} is missing CAS object {missing}; not pushed")
-                skipped += 1
-                continue
+                return "skipped"
             except OSError as error:
                 warn(f"element cache: cannot bundle {ref_path} ({error}); not pushed")
-                skipped += 1
-                continue
+                return "skipped"
             size = os.path.getsize(path)
             if dry_run:
                 print(f"element cache: would push {ref_path} ({members} files, {size} bytes)", flush=True)
-            elif pusher(f"{base_ref}:{key}", path):
+                return "done"
+            if pusher(f"{base_ref}:{key}", path):
                 print(f"element cache: pushed {ref_path} ({members} files, {size} bytes)", flush=True)
-                tags.add(key)
-                pushed += 1
-            else:
-                warn(f"element cache: push of {ref_path} failed; a later job builds or restores it")
-                skipped += 1
+                return "pushed"
+            warn(f"element cache: push of {ref_path} failed; a later job builds or restores it")
+            return "skipped"
+        finally:
+            if os.path.exists(path):
                 os.unlink(path)
-                continue
-            done.add(key)
-            os.unlink(path)
+
+    pushed = skipped = 0
+    with (
+        tempfile.TemporaryDirectory(prefix="element-cache-") as tmp,
+        concurrent.futures.ThreadPoolExecutor(max(1, parallel)) as pool,
+    ):
+        results = list(pool.map(lambda c: one(c, tmp), candidates))
+    for (key, _), result in zip(candidates, results, strict=True):
+        if result == "skipped":
+            skipped += 1
+            continue
+        done.add(key)
+        if result == "pushed":
+            tags.add(key)
+            pushed += 1
     save_state(state, done)
     return pushed, skipped
 
@@ -569,6 +596,7 @@ def main(argv=None):
             p.add_argument("--state", required=command == "watch")
         if command == "push":
             p.add_argument("--dry-run", action="store_true")
+            p.add_argument("--parallel", type=int, default=PUSH_PARALLEL)
         if command == "watch":
             p.add_argument("--stop-file", required=True)
             p.add_argument("--interval", type=float, default=30)
@@ -600,7 +628,9 @@ def main(argv=None):
     if args.command == "pull":
         pull(args.cache_dir, args.base_ref, plan_keys, args.missing, args.parallel)
     elif args.command == "push":
-        pushed, skipped = push(args.cache_dir, args.base_ref, plan_keys, own, args.state, args.dry_run)
+        pushed, skipped = push(
+            args.cache_dir, args.base_ref, plan_keys, own, args.state, args.dry_run, parallel=args.parallel
+        )
         print(f"element cache: {pushed} artifacts pushed, {skipped} not pushed", flush=True)
     else:
         watch(
