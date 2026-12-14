@@ -352,6 +352,7 @@ def main():
     write_plan_keys([e for e in elements if e["name"] != target])
 
     if not elements:
+        write_plan_keys([], "final-keys.txt")
         # Nothing to build -- emit empty matrix
         result = {
             "core": "",
@@ -399,6 +400,15 @@ def main():
 
     # Core targets as a space-separated string
     core_targets = " ".join(e["name"] for e in core_elements)
+
+    # Planned elements that no job builds: the final job builds them on its
+    # own (single_owner's peeled sinks). A caller's final job pulling
+    # element_keys can expect these to be missing.
+    in_jobs = {e["name"] for e in core_elements} | {e["name"] for c in chunks for e in c}
+    write_plan_keys(
+        [e for e in elements if e["name"] != target and e["name"] not in in_jobs],
+        "final-keys.txt",
+    )
 
     # Build the matrix
     matrix = {}
