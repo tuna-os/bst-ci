@@ -19,4 +19,4 @@ paths:
   .github/workflows/*.yml:
     ignore:
       - 'SC2086:'
-      - 'property "workflow_(sha|ref)" is not defined in object type'
+      - 'property "workflow_(sha|ref)" is not defined in object type \{check_run_id'
