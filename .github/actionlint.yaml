@@ -9,12 +9,14 @@
 # The pinned actionlint runner list predates this supported hosted image.
 # https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md
 # actionlint's additional-label setting covers labels absent from its built-in list.
+# ubuntu-slim is likewise a GitHub-hosted label missing from older actionlint releases.
 self-hosted-runner:
   labels:
     - ubuntu-26.04
+    - ubuntu-slim
 
 paths:
   .github/workflows/*.yml:
     ignore:
       - 'SC2086:'
-      - 'property "workflow_(sha|ref)" is not defined in object type \{check_run_id'
+      - 'property "workflow_(sha|ref)" is not defined in object type'
