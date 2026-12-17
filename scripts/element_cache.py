@@ -685,7 +685,10 @@ def main(argv=None):
         except (OSError, ValueError, Incomplete) as error:
             print(f"::error::public-objects: {error}", file=sys.stderr)
             return 1
-        print(f"public-objects: {count} CAS objects, {size} bytes ({size / 1048576:.1f} MiB) in public artifacts")
+        print(
+            f"public-objects: {count} CAS objects, {size} bytes "
+            f"({size / 1048576:.1f} MiB) in public artifacts"
+        )
         return 0
     plan_keys = read_keys(args.plan_keys)
     own = (
