@@ -44,6 +44,12 @@ Usage:
     element_cache.py pull <cache_dir> <base_ref> --plan-keys FILE
                           [--missing FILE] [--parallel N]
     element_cache.py keys <name=key ...>      (writes keys, one per line)
+    element_cache.py public-objects <cache_dir> <public_refs_file> <out_list>
+
+`public-objects` writes the CAS objects that only publicly cached artifacts
+need, in the `cas_transport.py archive --base-list` format, so the archive
+leaves them out (runbooks/prune-public-cached.md). `public_refs_file` lists
+artifact ref paths (relative to `cache_dir`), one per line.
 
 `--plan-keys` holds `name=key` or `key` lines: the elements the plan builds.
 `push` sends a planned element when this job built it (BuildStream wrote a
@@ -167,6 +173,10 @@ class Incomplete(Exception):
     """A CAS object that the artifact needs is not in the local cache."""
 
 
+class FailedBuild(ValueError):
+    """The artifact records a failed build."""
+
+
 def artifact_objects(cache_dir, artifact):
     """Relative paths of the CAS objects that make `artifact` (bytes) cached.
 
@@ -188,7 +198,7 @@ def artifact_objects(cache_dir, artifact):
                 if sub == NODE_DIGEST:
                     needed.append(digest(log_value))
     if not success:
-        raise ValueError("the artifact records a failed build")
+        raise FailedBuild("the artifact records a failed build")
     found = []
     seen = set()
 
@@ -577,6 +587,52 @@ def pull(
     return hits, len(misses)
 
 
+def _read_artifact(cache_dir, ref_path):
+    path = Path(cache_dir, ref_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"artifact ref not found: {ref_path}")
+    return path.read_bytes()
+
+
+def public_objects(cache_dir, refs_file, out_list):
+    """Write the CAS objects only publicly cached artifacts need to `out_list`.
+
+    `refs_file` lists artifact ref paths (relative to `cache_dir`) that a
+    public remote already has. An object that any other local artifact also
+    needs is left out of the list, so nothing built here is ever pruned.
+    Raises FileNotFoundError, ValueError or Incomplete, and then writes no
+    list. Returns (objects, bytes).
+    """
+    listed = {}
+    for line in Path(refs_file).read_text().splitlines():
+        line = line.strip()
+        if line:
+            listed[line] = _read_artifact(cache_dir, line)
+    public = set()
+    for ref_path, artifact in listed.items():
+        try:
+            public.update(artifact_objects(cache_dir, artifact))
+        except (ValueError, Incomplete) as error:
+            raise type(error)(f"{ref_path}: {error}") from error
+    listed_content = set(listed.values())
+    root = Path(cache_dir, "artifacts", "refs")
+    protected = set()
+    if root.is_dir():
+        for path in sorted(root.glob("*/*/*")):
+            if not path.is_file() or path.read_bytes() in listed_content:
+                continue
+            try:
+                protected.update(artifact_objects(cache_dir, path.read_bytes()))
+            except FailedBuild:
+                continue  # a failed build is never restored or used
+            except (ValueError, Incomplete) as error:
+                raise type(error)(f"{path.relative_to(cache_dir)}: {error}") from error
+    keep = sorted(public - protected)
+    total = sum(os.path.getsize(os.path.join(cache_dir, name)) for name in keep)
+    Path(out_list).write_text("".join(f"{name}\n" for name in keep))
+    return len(keep), total
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -604,6 +660,10 @@ def main(argv=None):
             p.add_argument("--missing")
             p.add_argument("--parallel", type=int, default=PULL_PARALLEL)
 
+    p = sub.add_parser("public-objects")
+    for name in ("cache_dir", "public_refs_file", "out_list"):
+        p.add_argument(name)
+
     p = sub.add_parser("keys")
     p.add_argument("pairs", nargs="*")
 
@@ -618,6 +678,17 @@ def main(argv=None):
             if KEY.fullmatch(key):
                 out.write(key + "\n")
         sys.stdout.write(out.getvalue())
+        return 0
+    if args.command == "public-objects":
+        try:
+            count, size = public_objects(args.cache_dir, args.public_refs_file, args.out_list)
+        except (OSError, ValueError, Incomplete) as error:
+            print(f"::error::public-objects: {error}", file=sys.stderr)
+            return 1
+        print(
+            f"public-objects: {count} CAS objects, {size} bytes "
+            f"({size / 1048576:.1f} MiB) in public artifacts"
+        )
         return 0
     plan_keys = read_keys(args.plan_keys)
     own = (
