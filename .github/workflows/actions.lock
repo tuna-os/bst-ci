@@ -34,7 +34,6 @@ workflows:
     '.github/workflows/run-report.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
-    '.github/workflows/ste.yml': []
     '.github/workflows/test.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-python@v7.1.0'
