@@ -1,5 +1,6 @@
 """Seeded fuzz: cas_untar.extract() raises a controlled error or stays in cache_dir."""
 
+import contextlib
 import hashlib
 import io
 import random
@@ -76,10 +77,8 @@ def test_extract_stays_inside_cache_dir(tmp_path, case):
     cache = sandbox / "deep" / "cache"
     cache.mkdir(parents=True)
     before = snapshot(sandbox)
-    try:
+    with contextlib.suppress(*CONTROLLED):
         cas_untar.extract(io.BytesIO(raw), str(cache))
-    except CONTROLLED:
-        pass
     after = snapshot(sandbox)
     outside = [p for p in set(after) - set(before) if cache not in p.parents and p != cache]
     changed = [p for p in before if p in after and before[p] != after[p]
