@@ -43,7 +43,7 @@ ruff check .
 
 CI uses `actionlint` and `yamllint` to lint the workflows in `.github/workflows/`. Make sure that each YAML file that you change passes these linters on your machine.
 
-The `yamllint` job in `.github/workflows/test.yml` checks the full tree with a relaxed configuration (`config_data`). The default `yamllint` configuration reports errors that CI does not report, for example long lines. To get the CI result, use the same configuration:
+The `yamllint` step in `.github/workflows/test.yml` checks the full tree with a relaxed configuration (`config_data`). The default `yamllint` configuration reports errors that CI does not report, for example long lines. To get the CI result, use the same configuration:
 
 ```bash
 yamllint -d '{extends: default, rules: {line-length: disable, document-start: disable, truthy: disable, comments-indentation: disable, braces: {level: warning, max-spaces-inside: 1}, brackets: {level: warning, max-spaces-inside: 1}}}' .

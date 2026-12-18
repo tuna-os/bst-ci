@@ -158,8 +158,8 @@ python3 -m pytest tests/pytest -v    # offline, no BuildStream needed
 ruff check .                         # config in ruff.toml, enforced in CI
 ```
 
-> **`ruff` is enforced in CI as its own job** (`.github/workflows/test.yml`,
-> job `ruff`), alongside separate `yamllint`, `actionlint` and `pytest` jobs —
+> **`ruff` is enforced in CI** (`.github/workflows/test.yml`, job `test`),
+> alongside `yamllint`, `actionlint` and `pytest` in the same job —
 > `test.yml` runs all four, not only pytest. `ruff check .` is clean on `main`.
 
 One more workflow gates PRs:
