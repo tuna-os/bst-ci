@@ -130,3 +130,26 @@ def test_list_round_trips_through_archive_base_list(stubs, tmp_path):  # noqa: F
     assert not members & objects_of(pub, "file", "subdir", "root")
     assert objects_of(own, "file", "subdir", "root", "meta", "log") <= members
     assert {f"{REFS}/p/pub/{KEY_A}", f"{REFS}/p/own/{KEY_B}"} <= members
+
+
+def test_public_refs_maps_available_keys_to_local_refs(tmp_path):
+    cache = tmp_path / "cache"
+    make_artifact(cache, "p", "pub", KEY_A)
+    make_artifact(cache, "p", "own", KEY_B)
+    show = tmp_path / "show.txt"
+    show.write_text(f"available pub.bst {KEY_A}\ncached own.bst {KEY_B}\nbuildable x.bst {'f' * 64}\n")
+    out = tmp_path / "refs.txt"
+
+    assert ec.public_refs(cache, show, out) == 1
+    assert out.read_text() == f"{REFS}/p/pub/{KEY_A}\n"
+
+
+def test_public_refs_cli_with_nothing_available_writes_empty_file(tmp_path):
+    cache = tmp_path / "cache"
+    make_artifact(cache, "p", "own", KEY_B)
+    show = tmp_path / "show.txt"
+    show.write_text(f"buildable own.bst {KEY_B}\n")
+    out = tmp_path / "refs.txt"
+
+    assert ec.main(["public-refs", str(cache), str(show), str(out)]) == 0
+    assert out.read_text() == ""

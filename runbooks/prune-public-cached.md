@@ -27,95 +27,23 @@ python3 scripts/element_cache.py public-objects <cache_dir> <public_refs_file> <
 - A missing or unparsable listed ref, or an incomplete unlisted artifact,
   exits 1 and writes no list. Prints the object and byte counts.
 
-## Workflow patch for `.github/workflows/multirunner-build.yml`
+## Workflow wiring (applied)
 
-Apply by hand; workers may not edit workflows.
+`multirunner-build.yml` has the `prune_public_cached` input (default false).
+When true, `build_core`, `build_deps` and `build_early` run
+`scripts/public_list.sh` before their CAS archive step. It queries the
+remotes in the caller's `buildstream-ci.conf` with an empty cache
+(`bst artifact show`), maps the `available` keys to local refs
+(`element_cache.py public-refs`), and writes the object list
+(`element_cache.py public-objects`). The archive then gets `--base-list`;
+chunk archives join it with core's list when `delta_chunk_archives` is on.
+Without `buildstream-ci.conf` the step warns and the archive stays whole. If
+the step fails, no list exists, so the archive is complete and nothing is
+lost, but the job is red.
 
-1. Input, next to `delta_chunk_archives`:
-
-```yaml
-      prune_public_cached:
-        description: >-
-          Leave artifacts that a public remote in buildstream-ci.conf already
-          has out of the core and chunk CAS archives (bst-ci#152 step 2).
-          build_final then pulls them from the public caches. Experimental.
-        required: false
-        type: boolean
-        default: false
-```
-
-and in the top-level `env:` block: `PRUNE_PUBLIC_CACHED: ${{ inputs.prune_public_cached }}`.
-
-2. A step in `build_core`, directly before `Archive and Push Core CAS` (and the
-   same step in `build_deps` before the chunk archive step, after the chunk's
-   build). It needs the caller's `buildstream-ci.conf`; without it, it does
-   nothing and the archive is unchanged.
-
-```yaml
-      - name: List publicly cached artifacts
-        id: public
-        if: always() && env.PRUNE_PUBLIC_CACHED == 'true' && steps.build.outputs.cas_unchanged != 'true'
-        run: |
-          set -euo pipefail
-          if [ ! -f buildstream-ci.conf ]; then
-            echo "::warning::prune_public_cached needs buildstream-ci.conf; archiving everything"
-            exit 0
-          fi
-          # Ask the remotes with an EMPTY cache, so "available" means a public
-          # remote has the element (the local cache would answer "cached").
-          scratch="$RUNNER_TEMP/empty-cas"; mkdir -p "$scratch"
-          arch_opt=()
-          if [ -n "${BST_ARCH:-}" ]; then arch_opt=(-o arch "$BST_ARCH"); fi
-          podman run --rm --privileged --device /dev/fuse \
-            --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
-            -v "${{ github.workspace }}:/src:rw" \
-            -v "$scratch:/root/.cache/buildstream:rw" -w /src "$BST2_IMAGE" \
-            python3 /src/.bst-ci/scripts/bst_parallel_query.py \
-              --no-interactive --config /src/buildstream-ci.conf "${arch_opt[@]}" \
-              artifact show --deps all --format '%{state} %{full-name} %{full-key}' \
-              $TARGETS $EXTRA_CORE_TARGETS > "$RUNNER_TEMP/public-show.txt"
-          # Map "available <element>.bst <key>" to the local ref path, keeping
-          # only refs this cache holds. REVERIFY on the first run: the path is
-          # artifacts/refs/<project>/<element, "/" -> "-", no .bst>/<key>.
-          : > "$RUNNER_TEMP/public-refs.txt"
-          while read -r state element key; do
-            [ "$state" = available ] || continue
-            name="${element%.bst}"; name="${name//\//-}"
-            for ref in "$HOME"/.cache/buildstream/artifacts/refs/*/"$name/$key"; do
-              [ -f "$ref" ] && echo "${ref#"$HOME"/.cache/buildstream/}" >> "$RUNNER_TEMP/public-refs.txt"
-            done
-          done < "$RUNNER_TEMP/public-show.txt"
-          python3 .bst-ci/scripts/element_cache.py public-objects \
-            "$HOME/.cache/buildstream" "$RUNNER_TEMP/public-refs.txt" "$RUNNER_TEMP/public-objects.list" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
-```
-
-   If the step fails, fail the job: an archive made after a partial list must
-   not be pushed. (The script already writes no list on error.)
-
-3. `--base-list` on the archive, only when the input is true.
-   - Core (`Archive and Push Core CAS`): before the `archive` call add
-     ```bash
-     base_list=()
-     if [ -f "$RUNNER_TEMP/public-objects.list" ]; then
-       base_list=(--base-list "$RUNNER_TEMP/public-objects.list")
-     fi
-     ```
-     and append `"${base_list[@]}"` to the `cas_transport.py archive` command.
-   - Chunk (`build_deps`, the `base_list=()` block near `DELTA_CHUNK_ARCHIVES`):
-     `--base-list` takes one file, so join both lists:
-     ```bash
-     if [ -f "$RUNNER_TEMP/public-objects.list" ]; then
-       cat "$RUNNER_TEMP/public-objects.list" ${base_list:+"$RUNNER_TEMP/core-objects.list"} \
-         > "$RUNNER_TEMP/archive-base.list"
-       base_list=(--base-list "$RUNNER_TEMP/archive-base.list")
-     fi
-     ```
-     (`core-objects.list` exists only with `delta_chunk_archives`.)
-
-The `build_final` job needs no change if its `buildstream-ci.conf` lists the
-public remotes: BuildStream pulls the missing blobs when it exports. Check that
-it does before the experiment.
+`build_final` needs no change if its `buildstream-ci.conf` lists the public
+remotes: BuildStream pulls the missing blobs when it exports. Check that it
+does before the experiment.
 
 ## The Ohio experiment
 
