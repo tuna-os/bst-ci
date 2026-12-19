@@ -223,6 +223,14 @@ def plan_summary_markdown(
     ])
 
 
+def log_event(event: str, **fields) -> None:
+    """Emit one JSON event line on stderr (stdout carries the matrix).
+
+    Grep for lines starting with `{"event"` and pipe through jq (bst-ci#89).
+    """
+    print(json.dumps({"event": event, **fields}), file=sys.stderr)
+
+
 def write_plan_summary(text: str) -> None:
     """Write plan-summary.md for the workflow to append to the job summary."""
     try:
@@ -424,6 +432,15 @@ def main():
         }
         print(json.dumps(result))
         write_plan_summary(plan_summary_markdown(raw, 0, remote_cached, 0, [], 0))
+        total, cached = plan_counts(raw)
+        log_event(
+            "build_plan_generated",
+            total_elements=total,
+            cached_elements=cached,
+            uncached_elements=0,
+            num_chunks=0,
+            cache_keys_computed=0,
+        )
         return
 
     split = None
@@ -517,6 +534,22 @@ def main():
 
     print(json.dumps(result))
     write_report(raw, target, num_chunks, core_split)
+    total, cached = plan_counts(raw)
+    log_event(
+        "build_plan_generated",
+        total_elements=total,
+        cached_elements=cached,
+        uncached_elements=len(elements),
+        num_chunks=len(matrix),
+        cache_keys_computed=len(cache_keys),
+    )
+    for name, names in matrix.items():
+        log_event(
+            "chunk_generated",
+            chunk_name=name,
+            element_count=len(names.split()),
+            cache_key=cache_keys.get(name),
+        )
     write_plan_summary(
         plan_summary_markdown(
             raw,
