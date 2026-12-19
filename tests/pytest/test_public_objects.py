@@ -153,3 +153,25 @@ def test_public_refs_cli_with_nothing_available_writes_empty_file(tmp_path):
 
     assert ec.main(["public-refs", str(cache), str(show), str(out)]) == 0
     assert out.read_text() == ""
+
+
+def test_no_remotes_writes_an_empty_list_that_prunes_nothing(stubs, tmp_path):  # noqa: F811
+    """No remote configured: every state is buildable/cached, none `available`."""
+    cache = tmp_path / "cache"
+    own = make_artifact(cache, "p", "own", KEY_B)
+    show = tmp_path / "show.txt"
+    show.write_text(f"cached own.bst {KEY_B}\n")
+    refs = tmp_path / "refs.txt"
+    out_list = tmp_path / "out.list"
+
+    assert ec.main(["public-refs", str(cache), str(show), str(refs)]) == 0
+    assert ec.main(["public-objects", str(cache), str(refs), str(out_list)]) == 0
+    assert out_list.read_text() == ""
+
+    out = tmp_path / "out"
+    out.mkdir()
+    result = stubs.run("archive", "bst2:pin", cache, out, "cas.tar.zst", "--base-list", out_list)
+    assert result.returncode == 0, result.stderr
+    with tarfile.open(out / "cas.tar.zst") as tar:
+        members = {m.name.removeprefix("./") for m in tar.getmembers() if m.isfile()}
+    assert objects_of(own, "file", "subdir", "root", "meta", "log") <= members

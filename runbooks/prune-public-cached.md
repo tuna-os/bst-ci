@@ -73,6 +73,17 @@ does before the experiment.
 
 Post both tables on #152. Default-on is decided from those numbers.
 
+## Status
+
+- The wiring is merged and opt-in (#206); the input defaults to false.
+- The canary exercises it in pass2 (`prune_public_cached: true`). The canary
+  has no remote caches, so the public list is empty and the archives are
+  unchanged; pass3 restores from pass2's archives to confirm they are sound.
+- Still to do: a draft PR in tuna-os/ohio that pins this bst-ci ref with
+  `prune_public_cached: true`; its `run_metrics.py` phase timings compared
+  with baseline run 49053576648; then the decisions on default-on and on the
+  rest of step 5 (#152).
+
 ## Rolling back
 
 Drop `prune_public_cached: true` from the caller. The input defaults to false
