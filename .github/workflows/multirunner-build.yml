@@ -271,6 +271,16 @@ on:
         required: false
         type: string
         default: ''
+      extra_final_targets:
+        description: >-
+          Space-separated extra elements built in build_final alongside
+          bst_target (for example variant layers such as
+          oci/layers/brussels-retro.bst). Their full keys are folded into
+          final_key so a change to any variant layer invalidates final_cached.
+          They are excluded from core and chunks.
+        required: false
+        type: string
+        default: ''
     outputs:
       matrix_keys:
         description: >-
@@ -285,6 +295,25 @@ on:
       final_target:
         description: 'The BuildStream target to build in build_final'
         value: ${{ jobs.planning.outputs.final_target }}
+      final_key:
+        description: >-
+          Composite BuildStream cache key of bst_target and any
+          extra_final_targets. Names the final-artifact archive on GHCR
+          (cache-<image><arch>-final:<final_key>).
+        value: ${{ jobs.planning.outputs.final_key }}
+      final_cached:
+        description: >-
+          'true' when cache-<image><arch>-final:<final_key> exists on GHCR,
+          'false' otherwise. When 'true', build_final can skip the CAS restore
+          and bst build and restore the final archive instead.
+        value: ${{ jobs.planning.outputs.final_cached }}
+      final_tag:
+        description: >-
+          Tag of the final-artifact archive, cache_key_prefix + final_key
+          (empty when there is no final_key). Restore and push
+          cache-<image><arch>-final:<final_tag>, never the bare final_key, so
+          a non-default ref stays out of the default branch's namespace.
+        value: ${{ jobs.planning.outputs.final_tag }}
       core_targets:
         description: 'Space-separated core element names (informational)'
         value: ${{ jobs.planning.outputs.core_targets }}
@@ -377,6 +406,9 @@ jobs:
       cache_tag: ${{ steps.cache_scope.outputs.cache_tag }}
       cache_key_prefix: ${{ steps.cache_scope.outputs.cache_key_prefix }}
       final_target: ${{ steps.matrix.outputs.final_target }}
+      final_key: ${{ steps.matrix.outputs.final_key }}
+      final_cached: ${{ steps.cached.outputs.final_cached }}
+      final_tag: ${{ steps.cached.outputs.final_tag }}
       overflow_keys: ${{ steps.overflow.outputs.overflow_keys }}
       final_matrix_keys: ${{ steps.overflow.outputs.final_matrix_keys }}
       final_cache_keys: ${{ steps.overflow.outputs.final_cache_keys }}
@@ -481,6 +513,7 @@ jobs:
           PLAN_FROM_REMOTES: ${{ inputs.plan_from_remotes }}
           PLAN_STRATEGY: ${{ inputs.plan_strategy }}
           EARLY_CHUNKS: ${{ inputs.early_chunks }}
+          EXTRA_FINAL_TARGETS: ${{ inputs.extra_final_targets }}
           ELEMENT_CACHE: ${{ inputs.element_cache }}
         run: |
           mkdir -p "$HOME/.cache/buildstream" logs
@@ -522,6 +555,7 @@ jobs:
             *) echo "::error::plan_strategy must be round_robin or single_owner"; exit 1 ;;
           esac
           bst2 "${avail[@]}" -e PLAN_STRATEGY="$PLAN_STRATEGY" -e EARLY_CHUNKS="$EARLY_CHUNKS" \
+            -e EXTRA_FINAL_TARGETS="$EXTRA_FINAL_TARGETS" \
             -e PLAN_TIMES=/src/.bst-ci/data/build-times.json "$BST2_IMAGE" \
             python3 /src/.bst-ci/scripts/ci-build-matrix.py "$BST_TARGET" \
               "$NUM_CHUNKS" "$CORE_SPLIT" > matrix.json
@@ -550,6 +584,7 @@ jobs:
           print(f'core_targets={data.get(\"core\", \"\")}')
           print(f'core_key={data.get(\"core_key\", \"\")}')
           print(f'final_target={data[\"final\"]}')
+          print(f'final_key={data.get(\"final_key\", \"\")}')
           " >> "$GITHUB_OUTPUT"
 
           # element_cache: the elements no remote cache has, as element=key.
@@ -624,7 +659,7 @@ jobs:
           else
             # The lookup itself failed: run every stage, as before this step.
             echo "::warning::could not ask GHCR for cached stages; every stage runs"
-            python3 -c 'import json, os; d = json.load(open(os.environ["MATRIX_JSON"])); e = d.get("early", []); print("early_keys=" + json.dumps(e)); print("late_keys=" + json.dumps([c for c in d["matrix"] if c not in e])); print("core_cached=false"); print("core_tag=latest")' >> "$GITHUB_OUTPUT"
+            python3 -c 'import json, os; d = json.load(open(os.environ["MATRIX_JSON"])); e = d.get("early", []); print("early_keys=" + json.dumps(e)); print("late_keys=" + json.dumps([c for c in d["matrix"] if c not in e])); print("core_cached=false"); print("core_tag=latest"); print("final_cached=false"); print("final_tag=")' >> "$GITHUB_OUTPUT"
           fi
 
       # Report only: compares the round-robin plan with a dependency-aware

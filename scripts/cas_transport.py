@@ -11,12 +11,18 @@ Usage:
     cas_transport.py ref <repository> <image_name> <arch_suffix> <stage> <tag>
     cas_transport.py exists <ref>
     cas_transport.py restore <ref> <cache_dir>
+    cas_transport.py restore-final <ref> <dest_dir>
     cas_transport.py stop-builders <bst2_image> <workspace>
     cas_transport.py snapshot <cache_dir> <list_file>
     cas_transport.py archive <bst2_image> <cache_dir> <output_dir> <file>
                              [--reserve-bytes N] [--base-list FILE]
                              [--remove-files] [--shards N]
+    cas_transport.py archive-final <workspace> <output_dir> <file> <path> [<path> ...]
+                                   [--bst2-image IMG] [--reserve-bytes N] [--shards N]
     cas_transport.py push <ref> <file> [<file> ...] [--best-effort]
+    cas_transport.py scratch-mount <mount_dir> [--image FILE] [--size SIZE]
+                                   [--fstype ext4|xfs]
+    cas_transport.py scratch-drop <mount_dir> [--image FILE]
 
 An archive can be split into shards (`archive --shards N`): `<file>` holds
 everything outside cas/objects and the objects of shard 0, and
@@ -42,10 +48,14 @@ import http.client
 import json
 import os
 import re
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -89,6 +99,8 @@ def excluded(name):
 
 # A CAS object is `cas/objects/<2 hex>/<62 hex>`, named by its SHA-256.
 OBJECT_NAME = re.compile(r"cas/objects/([0-9a-f]{2})/([0-9a-f]{62})")
+# An OCI layout blob in a final artifact is `<tree>/blobs/sha256/<64 hex>`.
+OCI_BLOB_NAME = re.compile(r"(?:[^/]+/)*blobs/sha256/([0-9a-f]{2})[0-9a-f]{62}")
 # Read size of the verified extraction (untar).
 UNTAR_BLOCK = 1024 * 1024
 
@@ -241,12 +253,86 @@ def stream_blob(reference, digest, size, out, offset=0, token_source=None, opene
     return sha
 
 
+def _make_dirs_nofollow(root, path):
+    """Create `path` under `root`, refusing to pass through any symlink."""
+    rel = os.path.relpath(path, root)
+    if rel == ".":
+        return
+    current = root
+    for part in rel.split(os.sep):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise SystemExit(f"final archive writes through a symlink: {current!r}")
+        try:
+            os.mkdir(current)
+        except FileExistsError:
+            if not os.path.isdir(current):
+                raise SystemExit(f"final archive path is not a directory: {current!r}") from None
+
+
+def _extract_final_tar(stream, staging_dir):
+    """Extract a verified final-artifact tar stream into `staging_dir`.
+
+    Creates directories with exist_ok=True so parallel shard extractions never
+    race on parent directories, rejects path traversal outside `staging_dir`,
+    and preserves regular files, modes, mtimes, symlinks, and hardlinks.
+    """
+    staging_root = os.path.abspath(staging_dir)
+    created_dirs = set()
+    with tarfile.open(fileobj=stream, mode="r|") as archive:
+        for member in archive:
+            archive.members = []
+            raw_name = member.name
+            if raw_name.startswith("/"):
+                raise SystemExit(f"unsafe absolute path in final archive: {raw_name!r}")
+            name = os.path.normpath(raw_name)
+            if name == ".":
+                continue
+            if name == ".." or name.startswith("../"):
+                raise SystemExit(f"unsafe path traversal in final archive: {raw_name!r}")
+            target = os.path.join(staging_root, name)
+            if member.isdir():
+                _make_dirs_nofollow(staging_root, target)
+                created_dirs.add(target)
+                continue
+            parent = os.path.dirname(target)
+            if parent not in created_dirs:
+                _make_dirs_nofollow(staging_root, parent)
+                created_dirs.add(parent)
+            if os.path.lexists(target):
+                os.unlink(target)
+            if member.issym():
+                os.symlink(member.linkname, target)
+                created_dirs.clear()
+            elif member.islnk():
+                link_norm = os.path.normpath(member.linkname)
+                if member.linkname.startswith("/") or link_norm == ".." or link_norm.startswith("../"):
+                    raise SystemExit(f"unsafe hardlink in final archive: {member.linkname!r}")
+                source = os.path.join(staging_root, link_norm)
+                _make_dirs_nofollow(staging_root, os.path.dirname(source))
+                os.link(source, target, follow_symlinks=False)
+            elif member.isfile():
+                src = archive.extractfile(member)
+                if src is None:
+                    raise SystemExit(f"unreadable tar member in final archive: {raw_name!r}")
+                with src, open(target, "wb") as out:
+                    while block := src.read(1024 * 1024):
+                        out.write(block)
+                os.chmod(target, stat.S_IMODE(member.mode))
+                os.utime(target, (member.mtime, member.mtime))
+            else:
+                raise SystemExit(f"unsupported tar member type in final archive: {raw_name!r}")
+    while stream.read(1024 * 1024):
+        pass
+
+
 def restore_layer(reference, cache_dir, digest, size, pause=time.sleep):
     """Stream one CAS layer into `cache_dir`; return an error message or None."""
-    unzstd = subprocess.Popen(["zstd", "-d", "-c", "-T0"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     # Not `tar`: cas_untar.py refuses an object whose content is not its name.
+    unzstd = subprocess.Popen(["zstd", "-d", "-c", "-T0"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     untar = subprocess.Popen(
-        [sys.executable, str(Path(__file__).with_name("cas_untar.py")), str(cache_dir)], stdin=unzstd.stdout
+        [sys.executable, str(Path(__file__).with_name("cas_untar.py")), str(cache_dir)],
+        stdin=unzstd.stdout,
     )
     unzstd.stdout.close()
     found = None
@@ -267,6 +353,54 @@ def restore_layer(reference, cache_dir, digest, size, pause=time.sleep):
     return None
 
 
+def restore_final_layer(reference, staging_dir, digest, size, pause=time.sleep):
+    """Stream one final-artifact layer into `staging_dir`; return an error or None."""
+    unzstd = subprocess.Popen(["zstd", "-d", "-c", "-T0"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    extract_error = [None]
+
+    def _consume():
+        try:
+            _extract_final_tar(unzstd.stdout, staging_dir)
+        except (OSError, tarfile.TarError, SystemExit) as exc:
+            extract_error[0] = str(exc)
+        finally:
+            with contextlib.suppress(OSError):
+                unzstd.stdout.close()
+
+    consumer = threading.Thread(target=_consume, daemon=True)
+    consumer.start()
+    found = None
+    error = None
+    try:
+        found = "sha256:" + stream_blob(reference, digest, size, unzstd.stdin, pause=pause).hexdigest()
+    except SystemExit as stop:
+        error = str(stop)
+    with contextlib.suppress(OSError):
+        unzstd.stdin.close()
+    zstd_code = unzstd.wait()
+    consumer.join()
+    if error:
+        return error
+    if found != digest:
+        return f"stream is {found}, the manifest says {digest}"
+    if extract_error[0]:
+        return extract_error[0]
+    if zstd_code:
+        return f"zstd exit code: {zstd_code}"
+    return None
+
+
+def _restore_layers(reference, layers, worker, parallel=None):
+    workers = max(1, min(parallel or RESTORE_PARALLEL, len(layers)))
+    if len(layers) > 1:
+        print(f"restore: {len(layers)} layers of {reference}, {workers} at a time", flush=True)
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        errors = list(pool.map(worker, layers))
+    failed = [f"{digest}: {error}" for (digest, _), error in zip(layers, errors, strict=True) if error]
+    if failed:
+        raise SystemExit(f"restore of {reference} failed: " + "; ".join(failed))
+
+
 def restore(reference, cache_dir, pause=time.sleep, parallel=None):
     """Stream the archive at `reference` into `cache_dir`.
 
@@ -284,16 +418,49 @@ def restore(reference, cache_dir, pause=time.sleep, parallel=None):
         print(f"No existing cache at {reference}, starting fresh.", flush=True)
         return
     layers = cas_layers(manifest.stdout)
-    workers = max(1, min(parallel or RESTORE_PARALLEL, len(layers)))
-    if len(layers) > 1:
-        print(f"restore: {len(layers)} layers of {reference}, {workers} at a time", flush=True)
-    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
-        errors = list(
-            pool.map(lambda layer: restore_layer(reference, cache_dir, layer[0], layer[1], pause), layers)
+    _restore_layers(
+        reference,
+        layers,
+        lambda layer: restore_layer(reference, cache_dir, layer[0], layer[1], pause),
+        parallel=parallel,
+    )
+
+
+def restore_final(reference, dest_dir, pause=time.sleep, parallel=None):
+    """Stream a final-artifact archive at `reference` into `dest_dir`.
+
+    Unlike `restore`, a missing manifest fails so the caller falls back to a
+    full build. Extraction runs in a private staging directory under
+    `dest_dir` and moves entries into place only after every layer matches its
+    manifest digest; any failure removes the staging directory cleanly.
+    """
+    os.makedirs(dest_dir, exist_ok=True)
+    manifest = subprocess.run(
+        ["oras", "manifest", "fetch", reference], capture_output=True, text=True, check=False
+    )
+    if manifest.returncode != 0:
+        raise SystemExit(f"final archive {reference} is not on GHCR")
+    layers = cas_layers(manifest.stdout)
+    staging = tempfile.mkdtemp(prefix=".final-restore-", dir=dest_dir)
+    try:
+        _restore_layers(
+            reference,
+            layers,
+            lambda layer: restore_final_layer(reference, staging, layer[0], layer[1], pause),
+            parallel=parallel,
         )
-    failed = [f"{digest}: {error}" for (digest, _), error in zip(layers, errors, strict=True) if error]
-    if failed:
-        raise SystemExit(f"restore of {reference} failed: " + "; ".join(failed))
+        entries = os.listdir(staging)
+        if not entries:
+            raise SystemExit(f"final archive {reference} contained no files")
+        for name in entries:
+            target = os.path.join(dest_dir, name)
+            if os.path.isdir(target) and not os.path.islink(target):
+                shutil.rmtree(target)
+            elif os.path.lexists(target):
+                os.unlink(target)
+            os.replace(os.path.join(staging, name), target)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def write_object(source, target, member, digest):
@@ -491,17 +658,114 @@ def delta_members(cache_dir, base):
 
 
 def shard_of(name, shards):
-    """Shard of an archive member: objects by their two-hex directory, the rest in 0."""
+    """Shard of an archive member: CAS objects and OCI blobs by hash prefix, the rest in 0."""
     if name.startswith("./"):
         name = name[2:]
-    if shards > 1 and OBJECT_NAME.fullmatch(name):
-        return int(name[len("cas/objects/") : len("cas/objects/") + 2], 16) % shards
+    if shards > 1:
+        if OBJECT_NAME.fullmatch(name):
+            return int(name[len("cas/objects/") : len("cas/objects/") + 2], 16) % shards
+        match = OCI_BLOB_NAME.fullmatch(name)
+        if match:
+            return int(match.group(1), 16) % shards
     return 0
 
 
 def shard_files(filename, shards):
     """File names of an archive's shards: `filename`, then `filename.part1` and on."""
     return [filename] + [f"{filename}.part{i}" for i in range(1, shards)]
+
+
+def _run_sharded_archive(
+    source_dir,
+    output_dir,
+    filename,
+    files,
+    tar_args,
+    member_files,
+    bst2_image=None,
+    reserve_bytes=None,
+    remove_files=False,
+    sources=None,
+    label="CAS",
+):
+    """Run parallel sharded `tar ... | zstd -T0` pipelines and handle errors."""
+    shards = len(files)
+    in_dir = "/input" if bst2_image else shlex.quote(str(source_dir))
+    out_dir = "/output" if bst2_image else shlex.quote(str(output_dir))
+    limit = ""
+    if reserve_bytes is not None:
+        avail = free_bytes(output_dir)
+        print(f"disk free before {label} archive: {avail // 1048576} MiB", flush=True)
+        if avail <= reserve_bytes:
+            for m in member_files:
+                m.unlink(missing_ok=True)
+            warn(
+                f"only {avail // 1048576} MiB free; skipping the {label} archive and cache push"
+                " — the next run rebuilds this stage"
+            )
+            return False
+        # head -c stops the archive before it eats the reserve; zstd then gets
+        # SIGPIPE and the pipeline fails into the warning below. Shards split
+        # the room evenly: objects are spread over them by their hash.
+        limit = f" | head -c {(avail - reserve_bytes) // shards}"
+    remove = ""
+    errors = None
+    if remove_files:
+        errors = Path(output_dir, f".{filename}.tar-errors")
+        remove = f" --remove-files 2>>{out_dir}/{errors.name}"
+    target_args = " ".join(shlex.quote(s) for s in sources) if sources else "."
+    pipelines = [
+        f"tar -cf - -C {in_dir} {tar_args[i]} {target_args}{remove}"
+        f" | zstd -T0{limit} > {out_dir}/{shlex.quote(f)}"
+        for i, f in enumerate(files)
+    ]
+    if len(pipelines) == 1:
+        command = pipelines[0]
+    else:
+        # Each shard in the background; the script fails if any shard does.
+        command = " ".join(f"( {p} ) & pids+=($!);" for p in pipelines)
+        waits = 'rc=0; for pid in "${pids[@]}"; do wait "$pid" || rc=$?; done; exit $rc'
+        command = f"pids=(); {command} {waits}"
+    if bst2_image:
+        cmd = [
+            "podman",
+            "run",
+            "--rm",
+            "-v",
+            f"{source_dir}:/input:{'rw' if remove_files else 'ro'}",
+            "-v",
+            f"{output_dir}:/output:rw",
+            bst2_image,
+            "bash",
+            "-o",
+            "pipefail",
+            "-c",
+            command,
+        ]
+    else:
+        cmd = ["bash", "-o", "pipefail", "-c", command]
+    result = subprocess.run(cmd, check=False)
+    for m in member_files:
+        m.unlink(missing_ok=True)
+    returncode = result.returncode
+    if errors is not None:
+        lines = errors.read_text(errors="replace").splitlines() if errors.exists() else []
+        errors.unlink(missing_ok=True)
+        for line in lines:
+            print(line, file=sys.stderr, flush=True)
+        # GNU tar exits 2 when it cannot rmdir a directory that still holds
+        # an excluded path. The archive itself is complete.
+        harmless = ("Cannot rmdir", "Exiting with failure status due to previous errors")
+        if returncode == 2 and lines and all(any(h in line for h in harmless) for line in lines):
+            returncode = 0
+    if returncode == 0:
+        return True
+    for f in files:
+        Path(output_dir, f).unlink(missing_ok=True)
+    if reserve_bytes is None:
+        raise SystemExit(f"{label} archive {filename} failed (exit {returncode})")
+    warn(f"{label} archive failed; skipping the cache push — the next run rebuilds this stage")
+    return False
 
 
 def archive(
@@ -534,7 +798,7 @@ def archive(
     """
     shards = max(1, int(shards))
     files = shard_files(filename, shards)
-    excludes = [" ".join(f"--exclude '{pattern}'" for pattern in EXCLUDES)]
+    tar_args = [" ".join(f"--exclude '{pattern}'" for pattern in EXCLUDES)]
     member_files = []
     base = None
     if base_list is not None:
@@ -560,76 +824,109 @@ def archive(
         else:
             left_out = f", leaving out up to {len(base)} base CAS objects" if base else ""
             print(f"archive: {sum(counts)} entries in {shards} file(s) {counts}{left_out}", flush=True)
-            excludes = [f"--no-recursion --null -T /output/{m.name}" for m in member_files]
-    limit = ""
-    if reserve_bytes is not None:
-        avail = free_bytes(output_dir)
-        print(f"disk free before CAS archive: {avail // 1048576} MiB", flush=True)
-        if avail <= reserve_bytes:
-            warn(
-                f"only {avail // 1048576} MiB free; skipping the CAS archive and cache push"
-                " — the next run rebuilds this stage"
-            )
-            return False
-        # head -c stops the archive before it eats the reserve; zstd then gets
-        # SIGPIPE and the pipeline fails into the warning below. Shards split
-        # the room evenly: objects are spread over them by their hash.
-        limit = f" | head -c {(avail - reserve_bytes) // shards}"
-    remove = ""
-    errors = None
-    if remove_files:
-        errors = Path(output_dir, f".{filename}.tar-errors")
-        remove = f" --remove-files 2>>/output/{errors.name}"
-    pipelines = [
-        f"tar -cf - -C /input {excludes[i]} .{remove} | zstd -T0{limit} > /output/{f}"
-        for i, f in enumerate(files)
-    ]
-    if len(pipelines) == 1:
-        command = pipelines[0]
-    else:
-        # Each shard in the background; the script fails if any shard does.
-        command = " ".join(f"( {p} ) & pids+=($!);" for p in pipelines)
-        waits = 'rc=0; for pid in "${pids[@]}"; do wait "$pid" || rc=$?; done; exit $rc'
-        command = f"pids=(); {command} {waits}"
-    result = subprocess.run(
-        [
-            "podman",
-            "run",
-            "--rm",
-            "-v",
-            f"{cache_dir}:/input:{'rw' if remove_files else 'ro'}",
-            "-v",
-            f"{output_dir}:/output:rw",
-            bst2_image,
-            "bash",
-            "-o",
-            "pipefail",
-            "-c",
-            command,
-        ],
-        check=False,
+            out_dir = "/output"
+            tar_args = [f"--no-recursion --null -T {out_dir}/{shlex.quote(m.name)}" for m in member_files]
+    return _run_sharded_archive(
+        cache_dir,
+        output_dir,
+        filename,
+        files,
+        tar_args,
+        member_files,
+        bst2_image=bst2_image,
+        reserve_bytes=reserve_bytes,
+        remove_files=remove_files,
+        label="CAS",
     )
-    for m in member_files:
-        m.unlink(missing_ok=True)
-    returncode = result.returncode
-    if errors is not None:
-        lines = errors.read_text(errors="replace").splitlines() if errors.exists() else []
-        errors.unlink(missing_ok=True)
-        for line in lines:
-            print(line, file=sys.stderr, flush=True)
-        # GNU tar exits 2 when it cannot rmdir a directory that still holds
-        # an excluded path. The archive itself is complete.
-        harmless = ("Cannot rmdir", "Exiting with failure status due to previous errors")
-        if returncode == 2 and lines and all(any(h in line for h in harmless) for line in lines):
-            returncode = 0
-    if returncode == 0:
-        return True
-    for f in files:
-        Path(output_dir, f).unlink(missing_ok=True)
-    if reserve_bytes is None:
-        raise SystemExit(f"CAS archive {filename} failed (exit {returncode})")
-    warn("CAS archive failed; skipping the cache push — the next run rebuilds this stage")
-    return False
+
+
+def _validate_rel_paths(workspace, paths):
+    """Validate that `paths` are non-empty relative paths inside `workspace`."""
+    if not paths:
+        raise SystemExit("archive-final requires at least one path")
+    cleaned = []
+    for raw in paths:
+        p = Path(raw)
+        if p.is_absolute() or ".." in p.parts:
+            raise SystemExit(f"path must stay inside workspace: {raw}")
+        norm = os.path.normpath(raw)
+        if norm in ("", "."):
+            raise SystemExit(f"invalid final-artifact path: {raw}")
+        full = os.path.join(workspace, norm)
+        if not os.path.lexists(full):
+            raise SystemExit(f"final-artifact path does not exist: {full}")
+        cleaned.append(norm)
+    return cleaned
+
+
+def tree_members(workspace, rel_paths):
+    """Yield `(member_name, is_dir)` for every entry under `rel_paths` in `workspace`."""
+
+    def fail(error):
+        raise error
+
+    for rel in rel_paths:
+        full = os.path.join(workspace, rel)
+        if os.path.islink(full) or not os.path.isdir(full):
+            yield "./" + rel, False
+            continue
+        yield "./" + rel, True
+        for top, dirs, files in os.walk(full, onerror=fail):
+            rel_top = os.path.relpath(top, workspace)
+            kept = []
+            for name in sorted(dirs):
+                member = os.path.join(rel_top, name)
+                if os.path.islink(os.path.join(top, name)):
+                    yield "./" + member, False
+                    continue
+                kept.append(name)
+                yield "./" + member, True
+            dirs[:] = kept
+            for name in sorted(files):
+                yield "./" + os.path.join(rel_top, name), False
+
+
+def archive_final(
+    workspace,
+    output_dir,
+    filename,
+    paths,
+    bst2_image=None,
+    reserve_bytes=None,
+    shards=1,
+):
+    """Write checked-out final artifacts (`paths` in `workspace`) as a sharded tar.zst."""
+    rel_paths = _validate_rel_paths(workspace, paths)
+    shards = max(1, int(shards))
+    files = shard_files(filename, shards)
+    member_files = []
+    sources = rel_paths
+    tar_args = [""]
+    if shards > 1:
+        member_files = [Path(output_dir, f".{f}.members") for f in files]
+        counts = [0] * shards
+        out_dir = "/output" if bst2_image else shlex.quote(str(output_dir))
+        with contextlib.ExitStack() as stack:
+            outs = [stack.enter_context(open(m, "wb")) for m in member_files]
+            for name, is_dir in tree_members(workspace, rel_paths):
+                i = 0 if is_dir else shard_of(name, shards)
+                outs[i].write(name.encode() + b"\0")
+                counts[i] += 1
+        print(f"archive-final: {sum(counts)} entries in {shards} file(s) {counts}", flush=True)
+        tar_args = [f"--no-recursion --null -T {out_dir}/{shlex.quote(m.name)}" for m in member_files]
+        sources = ["."]
+    return _run_sharded_archive(
+        workspace,
+        output_dir,
+        filename,
+        files,
+        tar_args,
+        member_files,
+        bst2_image=bst2_image,
+        reserve_bytes=reserve_bytes,
+        sources=sources,
+        label="final",
+    )
 
 
 def push(reference, filename, best_effort=False, retry_delay=10):
@@ -661,6 +958,91 @@ def push(reference, filename, best_effort=False, retry_delay=10):
     )
 
 
+_SIZE_UNITS = {
+    "": 1,
+    "K": 1024,
+    "KB": 1000,
+    "KIB": 1024,
+    "M": 1024**2,
+    "MB": 1000**2,
+    "MIB": 1024**2,
+    "G": 1024**3,
+    "GB": 1000**3,
+    "GIB": 1024**3,
+    "T": 1024**4,
+    "TB": 1000**4,
+    "TIB": 1024**4,
+}
+
+
+def parse_size(spec):
+    """Parse a byte size like '100G', '512M', or '1048576'."""
+    match = re.fullmatch(r"\s*([0-9]+)\s*([A-Za-z]*)\s*", str(spec))
+    if not match:
+        raise SystemExit(f"invalid size: {spec!r}")
+    value = int(match.group(1))
+    unit = match.group(2).upper()
+    if unit not in _SIZE_UNITS or value <= 0:
+        raise SystemExit(f"invalid size: {spec!r}")
+    return value * _SIZE_UNITS[unit]
+
+
+def _sudo_prefix():
+    return ["sudo"] if os.geteuid() != 0 else []
+
+
+def _is_mounted(mount_dir):
+    return subprocess.run(["mountpoint", "-q", str(mount_dir)], check=False).returncode == 0
+
+
+def scratch_mount(mount_dir, image=None, size="100G", fstype="ext4"):
+    """Format a sparse image file and mount it at `mount_dir` for the CAS.
+
+    Freeing the CAS afterwards is `scratch-drop` (`umount` plus `rm` of one
+    file) instead of walking millions of objects with `rm -rf`. Sets host
+    ownership on the mounted root so both the host restore and rootless `bst2`
+    containers can write to it.
+    """
+    if fstype not in ("ext4", "xfs"):
+        raise SystemExit(f"unsupported fstype {fstype!r}; use ext4 or xfs")
+    size_bytes = parse_size(size)
+    mount_path = os.path.abspath(mount_dir)
+    image_path = os.path.abspath(image) if image else f"{mount_path}.img"
+    os.makedirs(mount_path, exist_ok=True)
+    if _is_mounted(mount_path):
+        print(f"scratch-mount: {mount_path} is already mounted", flush=True)
+        return
+    os.makedirs(os.path.dirname(image_path), exist_ok=True)
+    try:
+        with open(image_path, "wb") as img:
+            img.truncate(size_bytes)
+        mkfs_bin = shutil.which(f"mkfs.{fstype}") or f"/sbin/mkfs.{fstype}"
+        mkfs_cmd = (
+            [mkfs_bin, "-F", "-m", "0", "-q", image_path]
+            if fstype == "ext4"
+            else [mkfs_bin, "-f", "-q", image_path]
+        )
+        subprocess.run(mkfs_cmd, check=True)
+        sudo = _sudo_prefix()
+        subprocess.run([*sudo, "mount", "-o", "loop", image_path, mount_path], check=True)
+        if sudo:
+            subprocess.run([*sudo, "chown", f"{os.getuid()}:{os.getgid()}", mount_path], check=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        Path(image_path).unlink(missing_ok=True)
+        raise SystemExit(f"scratch-mount failed for {mount_path}: {error}") from error
+    print(f"scratch-mount: mounted {image_path} ({size}, {fstype}) at {mount_path}", flush=True)
+
+
+def scratch_drop(mount_dir, image=None):
+    """Unmount `mount_dir` (if mounted) and remove its backing sparse image."""
+    mount_path = os.path.abspath(mount_dir)
+    image_path = os.path.abspath(image) if image else f"{mount_path}.img"
+    if _is_mounted(mount_path):
+        subprocess.run([*_sudo_prefix(), "umount", mount_path], check=True)
+    Path(image_path).unlink(missing_ok=True)
+    print(f"scratch-drop: dropped {mount_path} ({image_path})", flush=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -675,6 +1057,10 @@ def main(argv=None):
     p = sub.add_parser("restore")
     p.add_argument("ref")
     p.add_argument("cache_dir")
+
+    p = sub.add_parser("restore-final")
+    p.add_argument("ref")
+    p.add_argument("dest_dir")
 
     p = sub.add_parser("stop-builders")
     p.add_argument("bst2_image")
@@ -694,19 +1080,41 @@ def main(argv=None):
     p.add_argument("--remove-files", action="store_true")
     p.add_argument("--shards", type=int, default=1)
 
+    p = sub.add_parser("archive-final")
+    p.add_argument("workspace")
+    p.add_argument("output_dir")
+    p.add_argument("file")
+    p.add_argument("path", nargs="+")
+    p.add_argument("--bst2-image")
+    p.add_argument("--reserve-bytes", type=int)
+    p.add_argument("--shards", type=int, default=1)
+
     p = sub.add_parser("push")
     p.add_argument("ref")
     p.add_argument("file", nargs="+")
     p.add_argument("--best-effort", action="store_true")
 
+    p = sub.add_parser("scratch-mount")
+    p.add_argument("mount_dir")
+    p.add_argument("--image")
+    p.add_argument("--size", default="100G")
+    p.add_argument("--fstype", choices=("ext4", "xfs"), default="ext4")
+
+    p = sub.add_parser("scratch-drop")
+    p.add_argument("mount_dir")
+    p.add_argument("--image")
+
     args = parser.parse_args(argv)
+    delay = os.environ.get("CAS_FETCH_RETRY_DELAY")
+    pause = (lambda _s: time.sleep(float(delay))) if delay else time.sleep
     if args.command == "ref":
         print(ref(args.repository, args.image_name, args.arch_suffix, args.stage, args.tag))
     elif args.command == "exists":
         return 0 if exists(args.ref) else 1
     elif args.command == "restore":
-        delay = os.environ.get("CAS_FETCH_RETRY_DELAY")
-        restore(args.ref, args.cache_dir, (lambda _s: time.sleep(float(delay))) if delay else time.sleep)
+        restore(args.ref, args.cache_dir, pause)
+    elif args.command == "restore-final":
+        restore_final(args.ref, args.dest_dir, pause)
     elif args.command == "snapshot":
         snapshot(args.cache_dir, args.list_file)
     elif args.command == "stop-builders":
@@ -723,9 +1131,24 @@ def main(argv=None):
             args.shards,
         )
         return 0 if ok else 1
+    elif args.command == "archive-final":
+        ok = archive_final(
+            args.workspace,
+            args.output_dir,
+            args.file,
+            args.path,
+            args.bst2_image,
+            args.reserve_bytes,
+            args.shards,
+        )
+        return 0 if ok else 1
     elif args.command == "push":
-        delay = int(os.environ.get("CAS_PUSH_RETRY_DELAY", "10"))
-        push(args.ref, args.file, args.best_effort, delay)
+        push_delay = int(os.environ.get("CAS_PUSH_RETRY_DELAY", "10"))
+        push(args.ref, args.file, args.best_effort, push_delay)
+    elif args.command == "scratch-mount":
+        scratch_mount(args.mount_dir, args.image, args.size, args.fstype)
+    elif args.command == "scratch-drop":
+        scratch_drop(args.mount_dir, args.image)
     return 0
 
 

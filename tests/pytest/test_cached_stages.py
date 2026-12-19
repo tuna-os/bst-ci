@@ -82,7 +82,32 @@ def test_outputs_are_github_step_outputs(tmp_path, capsys, monkeypatch):
         "late_keys=[]",
         "core_cached=false",
         "core_tag=latest",
+        "final_cached=false",
+        "final_tag=",
     ]
+
+
+def test_final_cached_tracks_final_key_on_ghcr():
+    data = {**DATA, "final_key": "529ddb0d1111"}
+    present = {f"{BASE}-final:529ddb0d1111"}
+    assert cs.plan(BASE, data, run=fake_registry(present))["final_cached"] is True
+
+    changed = {**DATA, "final_key": "529ddb0d2222"}
+    assert cs.plan(BASE, changed, run=fake_registry(present))["final_cached"] is False
+
+    empty = {**DATA, "final_key": ""}
+    assert cs.plan(BASE, empty, run=fake_registry({f"{BASE}-final:"}))["final_cached"] is False
+
+def test_final_tag_carries_the_cache_scope_prefix():
+    data = {**DATA, "final_key": "529ddb0d1111"}
+    scoped = {f"{BASE}-final:ref-abc-529ddb0d1111"}
+    result = cs.plan(BASE, data, prefix="ref-abc-", run=fake_registry(scoped))
+    assert result["final_cached"] is True
+    assert result["final_tag"] == "ref-abc-529ddb0d1111"
+    # An unscoped archive is never trusted by a scoped ref.
+    unscoped = {f"{BASE}-final:529ddb0d1111"}
+    assert cs.plan(BASE, data, prefix="ref-abc-", run=fake_registry(unscoped))["final_cached"] is False
+    assert cs.plan(BASE, data, run=fake_registry(unscoped))["final_tag"] == "529ddb0d1111"
 
 
 def test_main_passes_the_optional_key_prefix(tmp_path, capsys, monkeypatch):
@@ -104,4 +129,6 @@ def test_main_passes_the_optional_key_prefix(tmp_path, capsys, monkeypatch):
         "late_keys=[]",
         "core_cached=false",
         "core_tag=latest",
+        "final_cached=false",
+        "final_tag=",
     ]

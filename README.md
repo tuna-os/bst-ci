@@ -194,6 +194,93 @@ core, restore `CACHE_TAG`, then `latest`. For each chunk, restore
 On the default branch, `CACHE_TAG` is `latest`, so these are the tags that
 the caller uses today.
 
+The plan job also outputs `final_key`, `final_cached` and `final_tag`. `final_key` is the
+full key of `bst_target`, combined with the keys of any `extra_final_targets`
+(such as variant layer elements). When `cache-<image><arch>-final:<final_tag>`
+exists on GHCR, `final_cached` is `true`. `final_tag` is `final_key` with the
+cache scope prefix (`cache_key_prefix`), which is empty on the default branch.
+Callers restore and push the final archive under `final_tag`, never the bare
+`final_key`, so a scoped ref cannot write into the default branch's tags.
+
+### Speed up the caller's final job
+
+Callers own `build_final`, so they adopt these helpers in their own workflow:
+
+1. **Reuse the checked-out final artifact when `final_cached` is `true`.**
+   Before you restore core or chunks, run `cas_transport.py restore-final` on
+   `cache-<image><arch>-final:<final_tag>`. When it succeeds, skip the CAS
+   restore, the `bst build`, and the cache drop, and go straight to export. If
+   the restore fails, give a warning, remove any partial `.build-out*` tree,
+   and run the full build. After a full build and checkout, pack and push
+   `.build-out` (and any `.build-out-<variant>` trees) with `archive-final` and
+   `push --best-effort`:
+
+```yaml
+      - name: Restore cached final artifact
+        id: final_cache
+        if: needs.multirunner.outputs.final_cached == 'true'
+        env:
+          FINAL_TAG: ${{ needs.multirunner.outputs.final_tag }}
+        run: |
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          FINAL_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}-final:${FINAL_TAG}"
+          if python3 .bst-ci/scripts/cas_transport.py restore-final "$FINAL_REF" "$GITHUB_WORKSPACE"; then
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::final archive restore failed; running full build_final"
+            rm -rf .build-out .build-out-*
+            echo "restored=false" >> "$GITHUB_OUTPUT"
+          fi
+```
+
+```bash
+# After checkout on a full build:
+FINAL_REF=$(python3 .bst-ci/scripts/cas_transport.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "" final "$FINAL_TAG")
+if python3 .bst-ci/scripts/cas_transport.py archive-final "$GITHUB_WORKSPACE" "$RUNNER_TEMP" \
+    final.tar.zst .build-out --bst2-image "$BST2_IMAGE" --shards 8 --reserve-bytes $((2 * 1024 * 1024 * 1024)); then
+  shopt -s nullglob
+  files=("$RUNNER_TEMP"/final.tar.zst "$RUNNER_TEMP"/final.tar.zst.part*)
+  python3 .bst-ci/scripts/cas_transport.py push --best-effort "$FINAL_REF" "${files[@]}"
+  rm -f "${files[@]}"
+fi
+```
+
+2. **Mount a sparse image for the CAS.** Mount a sparse ext4 image at
+   `~/.cache/buildstream` before you restore core and chunks. After checkout,
+   unmount and remove that one file to free the CAS instead of `rm -rf`
+   across millions of CAS objects:
+
+```bash
+python3 .bst-ci/scripts/cas_transport.py scratch-mount "$HOME/.cache/buildstream" --size 100G
+# ... restore CAS, build, and check out .build-out ...
+python3 .bst-ci/scripts/cas_transport.py scratch-drop "$HOME/.cache/buildstream"
+```
+
+3. **Run the single-pass export in `scripts/chunkify.sh`.** Pass `--oci-dir .build-out`
+   to `chunkify.sh` instead of a `podman load` and `podman build --squash-all`.
+   `chunkify.sh` unpacks the layers once, edits `os-release` (`--version-id`),
+   deletes any `--remove` paths, checks the tree against
+   `.dakota/ownership-final.json`, applies xattrs directly, and runs chunkah
+   with `--compressed`:
+
+```bash
+.bst-ci/scripts/chunkify.sh \
+  --project-dir . \
+  --oci-dir .build-out \
+  --output-oci .chunked-oci \
+  --compressed \
+  --max-layers 128 \
+  --version-id "$DATE_TAG" \
+  --label "org.opencontainers.image.created=$CREATED" \
+  --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+  --label "org.opencontainers.image.version=latest" \
+  "localhost/${IMAGE_NAME}:latest"
+```
+
+Omit the trailing `<image_ref>` when no later step needs podman storage, and
+push `.chunked-oci` directly with
+`skopeo copy --preserve-digests oci:.chunked-oci docker://...`.
+
 ### Split CAS archives into shards
 
 `cas_shards` (default `1`) splits each core and chunk CAS archive into that
