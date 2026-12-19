@@ -314,6 +314,31 @@ def test_early_chunks_off_keeps_the_plan(tmp_path):
     ) == ["apps.bst", "kernel.bst boot.bst"]
 
 
+def test_plan_summary_counts(tmp_path):
+    run_matrix(
+        tmp_path,
+        [
+            "core/glibc.bst||wait||key1",
+            "core/systemd.bst||cached||key2",
+            "leaf/a.bst||wait||key3",
+            "leaf/b.bst||wait||key4",
+            "target.bst||wait||key5",
+        ],
+        target="target.bst",
+        num_chunks=2,
+        core_split=2,
+    )
+    summary = (tmp_path / "plan-summary.md").read_text()
+    assert "### Build plan" in summary
+    assert "| Total in `bst show` | 5 |" in summary
+    # systemd is cached, so 4 of the 5 elements are planned; the target is
+    # built by build_final, leaving one leaf -> one chunk.
+    assert "| Cached locally | 1 |" in summary
+    assert "| Planned (uncached) | 4 |" in summary
+    assert "| Core | 2 |" in summary
+    assert "| Chunks | 1 |" in summary
+
+
 def test_plan_keys_name_every_planned_element(tmp_path):
     # element_cache (bst-ci#187) pushes and pulls exactly these keys.
     run_matrix(

@@ -585,10 +585,12 @@ jobs:
 
       # Report only: compares the round-robin plan with a dependency-aware
       # single-owner plan from the same `bst show` (bst-ci#142, step 3b).
+      # plan-summary.md is the plan's element counts (bst-ci#89, item 1).
       - name: Publish build plan report
         if: always()
         run: |
           if [ -f plan-report.md ]; then cat plan-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f plan-summary.md ]; then cat plan-summary.md >> "$GITHUB_STEP_SUMMARY"; fi
 
       - uses: actions/upload-artifact@v7.0.2
         if: always()
