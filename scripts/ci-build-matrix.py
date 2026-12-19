@@ -349,8 +349,10 @@ def main():
         else:
             print(f"PLAN_AVAILABILITY file {availability} not found; planning without it", file=sys.stderr)
     print(f"Found {len(elements)} elements to build", file=sys.stderr)
+    write_plan_keys([e for e in elements if e["name"] != target])
 
     if not elements:
+        write_plan_keys([], "final-keys.txt")
         # Nothing to build -- emit empty matrix
         result = {
             "core": "",
@@ -399,6 +401,15 @@ def main():
     # Core targets as a space-separated string
     core_targets = " ".join(e["name"] for e in core_elements)
 
+    # Planned elements that no job builds: the final job builds them on its
+    # own (single_owner's peeled sinks). A caller's final job pulling
+    # element_keys can expect these to be missing.
+    in_jobs = {e["name"] for e in core_elements} | {e["name"] for c in chunks for e in c}
+    write_plan_keys(
+        [e for e in elements if e["name"] != target and e["name"] not in in_jobs],
+        "final-keys.txt",
+    )
+
     # Build the matrix
     matrix = {}
     cache_keys = {}
@@ -443,6 +454,20 @@ def main():
 
     print(json.dumps(result))
     write_report(raw, target, num_chunks, core_split)
+
+
+def write_plan_keys(elements: list[dict], path: str = "plan-keys.txt") -> None:
+    """Write `name=key` for every planned element (element_cache, bst-ci#187).
+
+    These are the elements no remote cache has: the ones the per-element
+    GHCR cache keeps, and the ones a final job pulls from it. The caller
+    leaves out the final target, which only the final job builds.
+    """
+    try:
+        with open(path, "w") as f:
+            f.writelines(f"{e['name']}={e['key']}\n" for e in elements if e.get("key"))
+    except OSError as exc:
+        print(f"plan keys not written: {exc!r}", file=sys.stderr)
 
 
 def write_report(raw: str, target: str, num_chunks: int, core_split: int) -> None:

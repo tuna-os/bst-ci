@@ -51,6 +51,10 @@ def declared_inputs(workflow_file):
 
 EXAMPLES = list(caller_examples())
 
+# Reusable only inside this repository: canary.yml calls it with
+# `uses: ./...`, and no consumer may.
+INTERNAL = {"canary-final.yml"}
+
 
 def test_every_reusable_workflow_has_a_checked_example():
     reusable = {
@@ -58,7 +62,7 @@ def test_every_reusable_workflow_has_a_checked_example():
         if "workflow_call" in (yaml.safe_load(p.read_text()).get(True) or {})
     }
     assert reusable, "no reusable workflows found"
-    assert reusable <= {name for _, name, _, _ in EXAMPLES}
+    assert reusable - INTERNAL <= {name for _, name, _, _ in EXAMPLES}
 
 
 @pytest.mark.parametrize(
