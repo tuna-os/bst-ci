@@ -137,6 +137,15 @@ on:
         required: false
         type: boolean
         default: false
+      prune_public_cached:
+        description: >-
+          Leave artifacts that a public remote in buildstream-ci.conf already
+          has out of the core and chunk CAS archives (bst-ci#152 step 2), so
+          build_final pulls them from the public caches instead of restoring
+          them. Experimental; see runbooks/prune-public-cached.md.
+        required: false
+        type: boolean
+        default: false
       delta_chunk_archives:
         description: >-
           Archive each chunk's CAS without the objects it restored from the
@@ -200,6 +209,27 @@ on:
         required: false
         type: boolean
         default: false
+      element_cache:
+        description: >-
+          Also keep each element this run builds as its own OCI artifact,
+          ghcr.io/<owner>/<repo>/bst-cache-<image>:<cache key>, pushed as
+          soon as it is in the local cache (scripts/element_cache.py,
+          bst-ci#187). Only elements that no remote cache has (the plan's
+          element_keys) are kept. Pull-request runs never push. The stage
+          archives do not change; a caller's final job can pull element_keys
+          with `element_cache.py pull` and restore the archives only for
+          what is missing.
+        required: false
+        type: boolean
+        default: false
+      artifact_suffix:
+        description: >-
+          Appended to the names of the plan-report and build-logs artifacts.
+          A workflow that calls this one more than once in a run (the canary)
+          needs it: artifact names must be unique in a run.
+        required: false
+        type: string
+        default: ''
       core_overflow_jobs:
         description: >-
           When build_core runs out of core_budget_minutes, start this many
@@ -258,6 +288,19 @@ on:
       core_targets:
         description: 'Space-separated core element names (informational)'
         value: ${{ jobs.planning.outputs.core_targets }}
+      element_keys:
+        description: >-
+          Space-separated `element=key` for every element the plan builds,
+          when element_cache is on; empty otherwise. These are the keys the
+          per-element cache holds.
+        value: ${{ jobs.planning.outputs.element_keys }}
+      final_element_keys:
+        description: >-
+          The part of element_keys that no build job makes, because the
+          caller's final job builds it (single_owner's peeled sinks). A final
+          job that pulls element_keys can expect these to be missing, so it
+          need not restore stage archives for them.
+        value: ${{ jobs.planning.outputs.final_element_keys }}
       core_tag:
         description: >-
           Tag of the core CAS archive to restore: the exact core key when the
@@ -276,12 +319,15 @@ env:
   SOFT_CHUNK_BUDGET: ${{ inputs.soft_chunk_budget }}
   CHUNK_BUDGET_MINUTES: ${{ inputs.chunk_budget_minutes }}
   DELTA_CHUNK_ARCHIVES: ${{ inputs.delta_chunk_archives }}
+  PRUNE_PUBLIC_CACHED: ${{ inputs.prune_public_cached }}
   CAS_SHARDS: ${{ inputs.cas_shards }}
   CORE_OVERFLOW_JOBS: ${{ inputs.core_overflow_jobs }}
   # Names this run's core_overflow archives. They get no :latest tag: the next
   # run's core resumes from its own partial CAS, and a skipped overflow job
   # must not leave an old archive for build_final to restore.
   OVERFLOW_RUN_TAG: run-${{ github.run_id }}-${{ github.run_attempt }}
+  # element_cache: only trusted runs write the per-element cache (bst-ci#187).
+  ELEMENT_CACHE_PUSH: ${{ inputs.element_cache && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' }}
   # ci-build-matrix.py's get_build_plan() reads BST_ARCH and passes
   # `-o arch $BST_ARCH` to `bst show`. Previously this env var was simply
   # unset, letting bst auto-detect the (x86_64) runner's own arch; now it's
@@ -322,6 +368,8 @@ jobs:
       overflow_keys: ${{ steps.overflow.outputs.overflow_keys }}
       final_matrix_keys: ${{ steps.overflow.outputs.final_matrix_keys }}
       final_cache_keys: ${{ steps.overflow.outputs.final_cache_keys }}
+      element_keys: ${{ steps.matrix.outputs.element_keys }}
+      final_element_keys: ${{ steps.matrix.outputs.final_element_keys }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -398,6 +446,7 @@ jobs:
           PLAN_FROM_REMOTES: ${{ inputs.plan_from_remotes }}
           PLAN_STRATEGY: ${{ inputs.plan_strategy }}
           EARLY_CHUNKS: ${{ inputs.early_chunks }}
+          ELEMENT_CACHE: ${{ inputs.element_cache }}
         run: |
           mkdir -p "$HOME/.cache/buildstream" logs
 
@@ -459,6 +508,16 @@ jobs:
           print(f'core_key={data.get(\"core_key\", \"\")}')
           print(f'final_target={data[\"final\"]}')
           " >> "$GITHUB_OUTPUT"
+
+          # element_cache: the elements no remote cache has, as element=key.
+          if [ "$ELEMENT_CACHE" = true ] && [ -f plan-keys.txt ]; then
+            echo "element_keys=$(tr '\n' ' ' < plan-keys.txt)" >> "$GITHUB_OUTPUT"
+            echo "Element cache keys: $(wc -l < plan-keys.txt)"
+            if [ -f final-keys.txt ]; then
+              echo "final_element_keys=$(tr '\n' ' ' < final-keys.txt)" >> "$GITHUB_OUTPUT"
+              echo "Planned elements only the final job builds: $(wc -l < final-keys.txt)"
+            fi
+          fi
 
       # Names the build_core_overflow jobs, and the chunk lists build_final
       # gets when they run. They run only if core times out.
@@ -526,21 +585,25 @@ jobs:
 
       # Report only: compares the round-robin plan with a dependency-aware
       # single-owner plan from the same `bst show` (bst-ci#142, step 3b).
+      # plan-summary.md is the plan's element counts (bst-ci#89, item 1).
       - name: Publish build plan report
         if: always()
         run: |
           if [ -f plan-report.md ]; then cat plan-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f plan-summary.md ]; then cat plan-summary.md >> "$GITHUB_STEP_SUMMARY"; fi
 
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: plan-report-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}
+          name: plan-report-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}${{ inputs.artifact_suffix }}
           # plan-show.txt and plan-artifacts.txt are the planner's input, so
           # a plan can be replayed offline with ci-build-matrix.py.
           path: |
             plan-report.json
             plan-show.txt
             plan-artifacts.txt
+            plan-keys.txt
+            final-keys.txt
           retention-days: 30
           if-no-files-found: ignore
 
@@ -620,6 +683,27 @@ jobs:
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
           python3 .bst-ci/scripts/cas_transport.py restore "$CORE_REF" "$HOME/.cache/buildstream"
 
+      # element_cache: push each planned element as soon as it is in the
+      # local cache, in the background, so a job that stops keeps what it
+      # built. The first pass also sends this job's own targets that the
+      # restored archives already hold.
+      - name: Start the element cache push
+        id: element_cache
+        if: env.ELEMENT_CACHE_PUSH == 'true'
+        env:
+          ELEMENT_KEYS: ${{ needs.planning.outputs.element_keys }}
+          OWN_NAMES: ${{ format('{0} {1}', env.TARGETS, env.EXTRA_CORE_TARGETS) }}
+        run: |
+          set -euo pipefail
+          tr ' ' '\n' <<<"$ELEMENT_KEYS" > "$RUNNER_TEMP/plan-keys.txt"
+          base=$(python3 .bst-ci/scripts/element_cache.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX")
+          mkdir -p "$HOME/.cache/buildstream"
+          nohup python3 .bst-ci/scripts/element_cache.py watch "$HOME/.cache/buildstream" "$base" \
+            --plan-keys "$RUNNER_TEMP/plan-keys.txt" --own-names "$OWN_NAMES" \
+            --state "$RUNNER_TEMP/element-cache.state" --stop-file "$RUNNER_TEMP/element-cache.stop" \
+            > "$RUNNER_TEMP/element-cache.log" 2>&1 &
+          echo "pid=$!" >> "$GITHUB_OUTPUT"
+
       - name: Build Core
         id: build
         env:
@@ -650,6 +734,23 @@ jobs:
           fi
           exit $rc
 
+      # Before the archive: the core archive deletes the CAS as it goes.
+      - name: Finish the element cache push
+        if: always() && steps.element_cache.outputs.pid != ''
+        env:
+          WATCH_PID: ${{ steps.element_cache.outputs.pid }}
+        run: |
+          touch "$RUNNER_TEMP/element-cache.stop"
+          # The watcher makes one more pass for what the build finished last.
+          for _ in $(seq 1 720); do kill -0 "$WATCH_PID" 2>/dev/null || break; sleep 5; done
+          kill "$WATCH_PID" 2>/dev/null || true
+          cat "$RUNNER_TEMP/element-cache.log"
+          tail -n 1 "$RUNNER_TEMP/element-cache.log" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: List publicly cached artifacts
+        if: always() && env.PRUNE_PUBLIC_CACHED == 'true' && steps.build.outputs.cas_unchanged != 'true'
+        run: bash .bst-ci/scripts/public_list.sh
+
       - name: Archive and Push Core CAS
         id: push
         if: always() && steps.build.outputs.cas_unchanged != 'true'
@@ -677,9 +778,13 @@ jobs:
           # The job does not read the CAS after this step. Tromso run
           # 47653218908 built core for 5 hours and then filled the disk here.
           df -h --output=avail "${{ github.workspace }}"
+          base_list=()
+          if [ -f "$RUNNER_TEMP/public-objects.list" ]; then
+            base_list=(--base-list "$RUNNER_TEMP/public-objects.list")
+          fi
           python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
             "$HOME/.cache/buildstream" "${{ github.workspace }}" cas-core.tar.zst --remove-files \
-            --shards "$CAS_SHARDS"
+            --shards "$CAS_SHARDS" "${base_list[@]}"
           shopt -s nullglob
           files=(cas-core.tar.zst cas-core.tar.zst.part*)
           ls -l "${files[@]}"
@@ -711,7 +816,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: build-logs-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}-core
+          name: build-logs-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}-core${{ inputs.artifact_suffix }}
           path: |
             logs/
             ~/.cache/buildstream/logs/
@@ -809,6 +914,27 @@ jobs:
           echo "Targets: ${share:-none}"
           echo "targets=${share}" >> "$GITHUB_OUTPUT"
 
+      # element_cache: push each planned element as soon as it is in the
+      # local cache, in the background, so a job that stops keeps what it
+      # built. The first pass also sends this job's own targets that the
+      # restored archives already hold.
+      - name: Start the element cache push
+        id: element_cache
+        if: env.ELEMENT_CACHE_PUSH == 'true'
+        env:
+          ELEMENT_KEYS: ${{ needs.planning.outputs.element_keys }}
+          OWN_NAMES: ''
+        run: |
+          set -euo pipefail
+          tr ' ' '\n' <<<"$ELEMENT_KEYS" > "$RUNNER_TEMP/plan-keys.txt"
+          base=$(python3 .bst-ci/scripts/element_cache.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX")
+          mkdir -p "$HOME/.cache/buildstream"
+          nohup python3 .bst-ci/scripts/element_cache.py watch "$HOME/.cache/buildstream" "$base" \
+            --plan-keys "$RUNNER_TEMP/plan-keys.txt" --own-names "$OWN_NAMES" \
+            --state "$RUNNER_TEMP/element-cache.state" --stop-file "$RUNNER_TEMP/element-cache.stop" \
+            > "$RUNNER_TEMP/element-cache.log" 2>&1 &
+          echo "pid=$!" >> "$GITHUB_OUTPUT"
+
       - name: Build this job's share
         id: build
         if: steps.share.outputs.targets != ''
@@ -830,6 +956,19 @@ jobs:
 
       # A cache, not a deliverable: a failed push only means the chunks build
       # this share themselves, so it warns and never fails the job.
+      # Before the archive: the core archive deletes the CAS as it goes.
+      - name: Finish the element cache push
+        if: always() && steps.element_cache.outputs.pid != ''
+        env:
+          WATCH_PID: ${{ steps.element_cache.outputs.pid }}
+        run: |
+          touch "$RUNNER_TEMP/element-cache.stop"
+          # The watcher makes one more pass for what the build finished last.
+          for _ in $(seq 1 720); do kill -0 "$WATCH_PID" 2>/dev/null || break; sleep 5; done
+          kill "$WATCH_PID" 2>/dev/null || true
+          cat "$RUNNER_TEMP/element-cache.log"
+          tail -n 1 "$RUNNER_TEMP/element-cache.log" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Push this job's CAS to GHCR
         if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != ''
         env:
@@ -852,7 +991,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: build-logs-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}-${{ matrix.job }}
+          name: build-logs-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}-${{ matrix.job }}${{ inputs.artifact_suffix }}
           path: |
             logs/
             ~/.cache/buildstream/logs/
@@ -1029,6 +1168,27 @@ jobs:
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
           python3 .bst-ci/scripts/cas_transport.py restore "$LATEST_REF" "$HOME/.cache/buildstream"
 
+      # element_cache: push each planned element as soon as it is in the
+      # local cache, in the background, so a job that stops keeps what it
+      # built. The first pass also sends this job's own targets that the
+      # restored archives already hold.
+      - name: Start the element cache push
+        id: element_cache
+        if: steps.cache_check.outputs.cache_hit != 'true' && env.ELEMENT_CACHE_PUSH == 'true'
+        env:
+          ELEMENT_KEYS: ${{ needs.planning.outputs.element_keys }}
+          OWN_NAMES: ${{ env.TARGETS }}
+        run: |
+          set -euo pipefail
+          tr ' ' '\n' <<<"$ELEMENT_KEYS" > "$RUNNER_TEMP/plan-keys.txt"
+          base=$(python3 .bst-ci/scripts/element_cache.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX")
+          mkdir -p "$HOME/.cache/buildstream"
+          nohup python3 .bst-ci/scripts/element_cache.py watch "$HOME/.cache/buildstream" "$base" \
+            --plan-keys "$RUNNER_TEMP/plan-keys.txt" --own-names "$OWN_NAMES" \
+            --state "$RUNNER_TEMP/element-cache.state" --stop-file "$RUNNER_TEMP/element-cache.stop" \
+            > "$RUNNER_TEMP/element-cache.log" 2>&1 &
+          echo "pid=$!" >> "$GITHUB_OUTPUT"
+
       - name: Build Chunk
         id: build
         if: steps.cache_check.outputs.cache_hit != 'true'
@@ -1068,6 +1228,23 @@ jobs:
           fi
           exit $rc
 
+      # Before the archive: the core archive deletes the CAS as it goes.
+      - name: Finish the element cache push
+        if: always() && steps.element_cache.outputs.pid != ''
+        env:
+          WATCH_PID: ${{ steps.element_cache.outputs.pid }}
+        run: |
+          touch "$RUNNER_TEMP/element-cache.stop"
+          # The watcher makes one more pass for what the build finished last.
+          for _ in $(seq 1 720); do kill -0 "$WATCH_PID" 2>/dev/null || break; sleep 5; done
+          kill "$WATCH_PID" 2>/dev/null || true
+          cat "$RUNNER_TEMP/element-cache.log"
+          tail -n 1 "$RUNNER_TEMP/element-cache.log" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: List publicly cached artifacts
+        if: always() && env.PRUNE_PUBLIC_CACHED == 'true' && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true'
+        run: bash .bst-ci/scripts/public_list.sh
+
       - name: Push Chunk CAS to GHCR
         if: always() && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash; timed_out is only ever "true"
@@ -1105,6 +1282,11 @@ jobs:
           base_list=()
           if [ "$DELTA_CHUNK_ARCHIVES" = "true" ] && [ -f "$RUNNER_TEMP/core-objects.list" ]; then
             base_list=(--base-list "$RUNNER_TEMP/core-objects.list")
+          fi
+          if [ -f "$RUNNER_TEMP/public-objects.list" ]; then
+            # --base-list takes one file: leave out core's objects and the public ones.
+            cat "$RUNNER_TEMP/public-objects.list" "${base_list[@]:1}" > "$RUNNER_TEMP/archive-base.list"
+            base_list=(--base-list "$RUNNER_TEMP/archive-base.list")
           fi
           if ! python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
             "$HOME/.cache/buildstream" "${{ github.workspace }}" "cas-${{ matrix.chunk }}.tar.zst" \
@@ -1151,7 +1333,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: build-logs-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}-${{ matrix.chunk }}
+          name: build-logs-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}-${{ matrix.chunk }}${{ inputs.artifact_suffix }}
           path: |
             logs/
             ~/.cache/buildstream/logs/
@@ -1316,6 +1498,27 @@ jobs:
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
           python3 .bst-ci/scripts/cas_transport.py restore "$LATEST_REF" "$HOME/.cache/buildstream"
 
+      # element_cache: push each planned element as soon as it is in the
+      # local cache, in the background, so a job that stops keeps what it
+      # built. The first pass also sends this job's own targets that the
+      # restored archives already hold.
+      - name: Start the element cache push
+        id: element_cache
+        if: steps.cache_check.outputs.cache_hit != 'true' && env.ELEMENT_CACHE_PUSH == 'true'
+        env:
+          ELEMENT_KEYS: ${{ needs.planning.outputs.element_keys }}
+          OWN_NAMES: ${{ env.TARGETS }}
+        run: |
+          set -euo pipefail
+          tr ' ' '\n' <<<"$ELEMENT_KEYS" > "$RUNNER_TEMP/plan-keys.txt"
+          base=$(python3 .bst-ci/scripts/element_cache.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX")
+          mkdir -p "$HOME/.cache/buildstream"
+          nohup python3 .bst-ci/scripts/element_cache.py watch "$HOME/.cache/buildstream" "$base" \
+            --plan-keys "$RUNNER_TEMP/plan-keys.txt" --own-names "$OWN_NAMES" \
+            --state "$RUNNER_TEMP/element-cache.state" --stop-file "$RUNNER_TEMP/element-cache.stop" \
+            > "$RUNNER_TEMP/element-cache.log" 2>&1 &
+          echo "pid=$!" >> "$GITHUB_OUTPUT"
+
       - name: Build Chunk
         id: build
         if: steps.cache_check.outputs.cache_hit != 'true'
@@ -1355,6 +1558,23 @@ jobs:
           fi
           exit $rc
 
+      # Before the archive: the core archive deletes the CAS as it goes.
+      - name: Finish the element cache push
+        if: always() && steps.element_cache.outputs.pid != ''
+        env:
+          WATCH_PID: ${{ steps.element_cache.outputs.pid }}
+        run: |
+          touch "$RUNNER_TEMP/element-cache.stop"
+          # The watcher makes one more pass for what the build finished last.
+          for _ in $(seq 1 720); do kill -0 "$WATCH_PID" 2>/dev/null || break; sleep 5; done
+          kill "$WATCH_PID" 2>/dev/null || true
+          cat "$RUNNER_TEMP/element-cache.log"
+          tail -n 1 "$RUNNER_TEMP/element-cache.log" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: List publicly cached artifacts
+        if: always() && env.PRUNE_PUBLIC_CACHED == 'true' && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true'
+        run: bash .bst-ci/scripts/public_list.sh
+
       - name: Push Chunk CAS to GHCR
         if: always() && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash; timed_out is only ever "true"
@@ -1392,6 +1612,11 @@ jobs:
           base_list=()
           if [ "$DELTA_CHUNK_ARCHIVES" = "true" ] && [ -f "$RUNNER_TEMP/core-objects.list" ]; then
             base_list=(--base-list "$RUNNER_TEMP/core-objects.list")
+          fi
+          if [ -f "$RUNNER_TEMP/public-objects.list" ]; then
+            # --base-list takes one file: leave out core's objects and the public ones.
+            cat "$RUNNER_TEMP/public-objects.list" "${base_list[@]:1}" > "$RUNNER_TEMP/archive-base.list"
+            base_list=(--base-list "$RUNNER_TEMP/archive-base.list")
           fi
           if ! python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
             "$HOME/.cache/buildstream" "${{ github.workspace }}" "cas-${{ matrix.chunk }}.tar.zst" \
@@ -1438,7 +1663,7 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: build-logs-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}-${{ matrix.chunk }}
+          name: build-logs-${{ env.IMAGE_NAME }}${{ env.ARCH_SUFFIX }}-${{ matrix.chunk }}${{ inputs.artifact_suffix }}
           path: |
             logs/
             ~/.cache/buildstream/logs/
