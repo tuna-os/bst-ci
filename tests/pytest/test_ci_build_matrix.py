@@ -414,7 +414,7 @@ class TestStructuredEvents:
     def _events(err):
         import json
 
-        return [json.loads(l) for l in err.splitlines() if l.startswith("{")]
+        return [json.loads(line) for line in err.splitlines() if line.startswith("{")]
 
     def test_log_event_writes_one_json_line_to_stderr(self, capsys):
         ci_build_matrix.log_event("x", a=1)
