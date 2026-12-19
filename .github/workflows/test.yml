@@ -56,4 +56,6 @@ jobs:
       - name: Run ruff
         run: ruff check .
       - name: Run pytest (offline, no BuildStream/podman required)
-        run: pytest tests/pytest/ -v --tb=short --cov=scripts --cov-fail-under=45
+        env:
+          COVERAGE_FILE: ${{ github.workspace }}/.coverage
+        run: pytest tests/pytest/ -v --tb=short --cov=scripts --cov-report=term-missing --cov-fail-under=45

@@ -1,0 +1,6 @@
+[run]
+source = scripts
+parallel = true
+concurrency = thread, multiprocessing
+sigterm = true
+patch = subprocess
