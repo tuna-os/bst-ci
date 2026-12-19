@@ -104,13 +104,14 @@ exact archive is on GHCR gets none. `matrix_keys` still lists every chunk.
 exclude list, the streamed restore, the workspace-scoped builder stop and the
 push retry policy. `tests/pytest/test_cas_transport.py` covers it offline
 with stub `oras`, `podman` and `zstd`, and with a loopback HTTP registry for
-the blob download. The three restore steps of `multirunner-build.yml` call
-`cas_transport.py restore`; the core and chunk jobs check the script out at
-`job.workflow_sha` into `.bst-ci/`. The chunk job archives with
-`cas_transport.py archive` (and `snapshot` when `delta_chunk_archives` is
-set). The core archive step and both push steps are still inline (#59). Put
-a change to the archive excludes or to the push in the script and in those
-inline steps.
+the blob download. Every CAS step of `multirunner-build.yml`'s build jobs
+calls `cas_transport.py`; the jobs check the script out at
+`job.workflow_sha` into `.bst-ci/`. They call `ref` for the GHCR reference
+(`planning` computes `cache_refs` with it for `cache_check`), `exists`,
+`restore`, `stop-builders`, `archive` (and `snapshot` when
+`delta_chunk_archives` is set) and `push`. Put a change to the reference
+format, the archive excludes or the push in the script only. Call `ref`
+with `--`: on aarch64 `ARCH_SUFFIX` starts with a dash.
 
 The restore does not use `oras blob fetch`. GHCR cuts a multi-gigabyte blob
 download mid-stream ("stream error: stream ID 1; PROTOCOL_ERROR"), `oras`

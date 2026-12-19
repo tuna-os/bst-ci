@@ -369,6 +369,7 @@ jobs:
       early_needs: ${{ steps.matrix.outputs.early_needs }}
       matrix_data: ${{ steps.matrix.outputs.matrix_data }}
       cache_keys: ${{ steps.matrix.outputs.cache_keys }}
+      cache_refs: ${{ steps.matrix.outputs.cache_refs }}
       core_targets: ${{ steps.matrix.outputs.core_targets }}
       core_key: ${{ steps.matrix.outputs.core_key }}
       core_cached: ${{ steps.cached.outputs.core_cached }}
@@ -528,16 +529,24 @@ jobs:
           cat matrix.json
 
           python3 -c "
-          import json
+          import json, os, sys
+          sys.path.insert(0, '.bst-ci/scripts')
+          import cas_transport
           data = json.load(open('matrix.json'))
           keys = list(data['matrix'].keys())
           early = data.get('early', [])
+          repo = os.environ['GITHUB_REPOSITORY']
+          image = os.environ['IMAGE_NAME']
+          arch = os.environ.get('ARCH_SUFFIX', '')
+          cache_keys = data.get('cache_keys', {})
+          cache_refs = {k: cas_transport.ref(repo, image, arch, k, v) for k, v in cache_keys.items() if v}
           print(f'matrix_keys={json.dumps(keys)}')
           print(f'early_keys={json.dumps(early)}')
           print(f'late_keys={json.dumps([k for k in keys if k not in early])}')
           print(f'early_needs={json.dumps(data.get(\"early_needs\", {}))}')
           print(f'matrix_data={json.dumps(data[\"matrix\"])}')
-          print(f'cache_keys={json.dumps(data.get(\"cache_keys\", {}))}')
+          print(f'cache_keys={json.dumps(cache_keys)}')
+          print(f'cache_refs={json.dumps(cache_refs)}')
           print(f'core_targets={data.get(\"core\", \"\")}')
           print(f'core_key={data.get(\"core_key\", \"\")}')
           print(f'final_target={data[\"final\"]}')
@@ -711,8 +720,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CORE_REPO="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core"
+          CORE_REPO="$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" core latest)"
+          CORE_REPO="${CORE_REPO%:latest}"
           # This ref's own archive when it has one, else the default branch's.
           CORE_REF="$CORE_REPO:latest"
           if [[ "$CACHE_TAG" != latest ]] && python3 .bst-ci/scripts/cas_transport.py exists "$CORE_REPO:$CACHE_TAG"; then
@@ -798,22 +807,8 @@ jobs:
         run: |
           set -euo pipefail
           # The client can exit before its container. Do not stop peer workspaces.
-          builders=$(podman ps --quiet --filter "ancestor=$BST2_IMAGE")
-          workspace=$(realpath "$GITHUB_WORKSPACE")
-          for builder in $builders; do
-            if mount_source=$(podman inspect --format '{{range .Mounts}}{{if eq .Destination "/src"}}{{.Source}}{{end}}{{end}}' "$builder"); then
-              if [[ "$mount_source" == "$workspace" ]]; then
-                podman stop --ignore --time 30 "$builder"
-              fi
-            else
-              status=0
-              podman container exists "$builder" || status=$?
-              # An auto-removed container has already stopped; other errors fail.
-              [[ "$status" == 1 ]] || exit 1
-            fi
-          done
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:${CACHE_TAG}"
+          python3 .bst-ci/scripts/cas_transport.py stop-builders "$BST2_IMAGE" "$GITHUB_WORKSPACE"
+          CORE_REF=$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" core "$CACHE_TAG")
           # --remove-files: tar deletes each CAS file once it is in the
           # archive, so the disk never holds the CAS and its archive in full.
           # The job does not read the CAS after this step. Tromso run
@@ -846,8 +841,7 @@ jobs:
           RESTORED_CORE_REF: ${{ steps.restore.outputs.core_ref }}
           PUSH_OUTCOME: ${{ steps.push.outcome }}
         run: |
-          base="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core"
-          source="${base}:${CACHE_TAG}"
+          source=$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" core "$CACHE_TAG")
           # An unchanged core is not pushed again; tag the archive it restored.
           if [[ "$PUSH_OUTCOME" == skipped ]]; then source="$RESTORED_CORE_REF"; fi
           oras tag "$source" "${CACHE_KEY_PREFIX}${CORE_KEY}" \
@@ -934,7 +928,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
-          CORE_REPO="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core"
+          CORE_REPO="$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" core latest)"
+          CORE_REPO="${CORE_REPO%:latest}"
           # This ref's own archive when it has one, else the default branch's.
           CORE_REF="$CORE_REPO:latest"
           if [[ "$CACHE_TAG" != latest ]] && python3 .bst-ci/scripts/cas_transport.py exists "$CORE_REPO:$CACHE_TAG"; then
@@ -1038,7 +1033,8 @@ jobs:
           fi
           shopt -s nullglob
           files=("cas-${JOB_NAME}.tar.zst" "cas-${JOB_NAME}.tar.zst".part*)
-          ref="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${JOB_NAME}:${OVERFLOW_RUN_TAG}"
+          # `--`: ARCH_SUFFIX starts with a dash on aarch64.
+          ref=$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "$JOB_NAME" "$OVERFLOW_RUN_TAG")
           python3 .bst-ci/scripts/cas_transport.py push --best-effort "$ref" "${files[@]}"
 
       - uses: actions/upload-artifact@v7.0.2
@@ -1107,8 +1103,7 @@ jobs:
         id: cache_check
         if: env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}"
+          CHUNK_REF=$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "${{ matrix.chunk }}" "${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}")
           if oras manifest fetch "$CHUNK_REF" > /dev/null 2>&1; then
             echo "cache_hit=true" >> "$GITHUB_OUTPUT"
           else
@@ -1160,8 +1155,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CORE_REPO="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core"
+          CORE_REPO="$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" core latest)"
+          CORE_REPO="${CORE_REPO%:latest}"
           if [[ "$CACHE_TAG" == latest ]]; then
             # The default branch: the exact core key when the plan skipped
             # core, otherwise latest.
@@ -1190,7 +1185,7 @@ jobs:
         run: |
           set -euo pipefail
           for job in $OVERFLOW_NEEDED; do
-            ref="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${job}:${OVERFLOW_RUN_TAG}"
+            ref=$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "$job" "$OVERFLOW_RUN_TAG")
             if python3 .bst-ci/scripts/cas_transport.py exists "$ref"; then
               python3 .bst-ci/scripts/cas_transport.py restore "$ref" "$HOME/.cache/buildstream"
             else
@@ -1208,13 +1203,14 @@ jobs:
           CACHE_KEYS: ${{ needs.planning.outputs.cache_keys }}
         run: |
           set -euo pipefail
-          REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
           for chunk in $EARLY_NEEDED; do
             key=$(echo "$CACHE_KEYS" | jq -r --arg c "$chunk" '.[$c] // empty')
-            base="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${chunk}"
+            # `--`: ARCH_SUFFIX starts with a dash on aarch64.
+            base=$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "$chunk" latest)
+            base="${base%:latest}"
             # The exact key exists only if the early chunk finished; otherwise
             # its salvage push, and whatever is missing is built here.
-            if [ -n "$key" ] && oras manifest fetch "${base}:${CACHE_KEY_PREFIX}${key}" > /dev/null 2>&1; then
+            if [ -n "$key" ] && python3 .bst-ci/scripts/cas_transport.py exists "${base}:${CACHE_KEY_PREFIX}${key}"; then
               python3 .bst-ci/scripts/cas_transport.py restore "${base}:${CACHE_KEY_PREFIX}${key}" "$HOME/.cache/buildstream"
             else
               echo "::warning::${chunk} has no complete archive; this chunk builds what it needs of it"
@@ -1232,10 +1228,12 @@ jobs:
 
       - name: Restore Chunk Cache (fallback to latest)
         if: steps.cache_check.outputs.cache_hit != 'true'
-        run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
+        env:
+          CHUNK: ${{ matrix.chunk }}
+        run: |
           set -euo pipefail
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CHUNK_REPO="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}"
+          CHUNK_REPO="$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "$CHUNK" latest)"
+          CHUNK_REPO="${CHUNK_REPO%:latest}"
           # This ref's own archive when it has one, else the default branch's.
           LATEST_REF="$CHUNK_REPO:latest"
           if [[ "$CACHE_TAG" != latest ]] && python3 .bst-ci/scripts/cas_transport.py exists "$CHUNK_REPO:$CACHE_TAG"; then
@@ -1325,38 +1323,22 @@ jobs:
 
       - name: Push Chunk CAS to GHCR
         if: always() && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
-        run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash; timed_out is only ever "true"
+        env:
+          CHUNK: ${{ matrix.chunk }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          TIMED_OUT: ${{ steps.build.outputs.timed_out }}
+        run: |
           set -euo pipefail
+          transport() { python3 .bst-ci/scripts/cas_transport.py "$@"; }
           # Scope shutdown to this job's workspace, including on shared runners.
-          builders=$(podman ps --quiet --filter "ancestor=$BST2_IMAGE")
-          workspace=$(realpath "$GITHUB_WORKSPACE")
-          for builder in $builders; do
-            if mount_source=$(podman inspect --format '{{range .Mounts}}{{if eq .Destination "/src"}}{{.Source}}{{end}}{{end}}' "$builder"); then
-              if [[ "$mount_source" == "$workspace" ]]; then
-                podman stop --ignore --time 30 "$builder"
-              fi
-            else
-              status=0
-              podman container exists "$builder" || status=$?
-              [[ "$status" == 1 ]] || exit 1
-            fi
-          done
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          LATEST_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CACHE_TAG}"
-          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}"
-          # The archive is a cache too, so the same no-fail policy as
-          # push_cache() below applies. A full disk here failed
-          # chunk4-lvm2-stage1 and skipped the caller's build_final (#106).
-          # Keep 1 GiB free: a full disk has crashed the runner agent before.
-          reserve=$((1024 * 1024 * 1024))
-          avail=$(df -B1 --output=avail "${{ github.workspace }}" | tail -1 | tr -d ' ')
-          echo "disk free before chunk CAS archive: $((avail / 1048576)) MiB"
-          if [ "$avail" -le "$reserve" ]; then
-            echo "::warning::only $((avail / 1048576)) MiB free; skipping the chunk CAS archive and cache push — the next run rebuilds this chunk"
-            exit 0
-          fi
-          # head -c stops the archive before it eats the reserve; zstd then
-          # gets SIGPIPE and the pipeline fails into the warning below.
+          transport stop-builders "$BST2_IMAGE" "$GITHUB_WORKSPACE"
+          LATEST_REF=$(transport ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "$CHUNK" "$CACHE_TAG")
+          CHUNK_REF=$(transport ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "$CHUNK" "${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}")
+          # The archive is a cache, so a full disk or a failed archive is a
+          # warning, not an error: a full disk failed chunk4-lvm2-stage1 and
+          # skipped the caller's build_final (#106). `--reserve-bytes` keeps
+          # 1 GiB free (a full disk has crashed the runner agent) and makes
+          # `archive` warn and exit 1 when it skips or fails.
           base_list=()
           if [ "$DELTA_CHUNK_ARCHIVES" = "true" ] && [ -f "$RUNNER_TEMP/core-objects.list" ]; then
             base_list=(--base-list "$RUNNER_TEMP/core-objects.list")
@@ -1366,39 +1348,23 @@ jobs:
             cat "$RUNNER_TEMP/public-objects.list" "${base_list[@]:1}" > "$RUNNER_TEMP/archive-base.list"
             base_list=(--base-list "$RUNNER_TEMP/archive-base.list")
           fi
-          if ! python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
-            "$HOME/.cache/buildstream" "${{ github.workspace }}" "cas-${{ matrix.chunk }}.tar.zst" \
-            --reserve-bytes "$reserve" --shards "$CAS_SHARDS" "${base_list[@]}"; then
-            echo "::warning::chunk CAS archive failed (disk free now: $(df -h --output=avail "${{ github.workspace }}" | tail -1)); skipping the cache push — the next run rebuilds this chunk"
+          if ! transport archive "$BST2_IMAGE" "$HOME/.cache/buildstream" "$GITHUB_WORKSPACE" \
+            "cas-$CHUNK.tar.zst" --reserve-bytes "$((1024 * 1024 * 1024))" --shards "$CAS_SHARDS" "${base_list[@]}"; then
             exit 0
           fi
           shopt -s nullglob
-          files=("cas-${{ matrix.chunk }}.tar.zst" "cas-${{ matrix.chunk }}.tar.zst".part*)
+          files=("cas-$CHUNK.tar.zst" "cas-$CHUNK.tar.zst".part*)
           ls -l "${files[@]}"
-          # These tags are a cache, not a deliverable: a failed push costs the
-          # next run some rebuild time, never correctness. Retry transient
-          # registry errors and warn rather than fail — run 33167876228 lost
-          # chunk2-popt to a single GHCR 502 here, and under soft_chunk_budget
-          # one red chunk still skips the caller's build_final and discards
-          # every other chunk's work along with it.
-          push_cache() {
-            for i in 1 2 3; do
-              oras push "$1" "${files[@]/%/:application/vnd.buildstream.cas.tar.zst}" && return 0
-              echo "cache push attempt $i for $1 failed; retrying in $((i * 10))s"
-              sleep "$((i * 10))"
-            done
-            echo "::warning::cache push to $1 failed after 3 attempts — the next run rebuilds this chunk instead of restoring it"
-            return 0
-          }
-
-          push_cache "$LATEST_REF"
+          # These tags are a cache, not a deliverable: `push --best-effort`
+          # retries transient registry errors and warns on a final failure.
+          # Run 33167876228 lost chunk2-popt to a single GHCR 502 here.
+          transport push --best-effort "$LATEST_REF" "${files[@]}"
 
           # The exact-key tag asserts "this chunk built to completion". Under
           # soft_chunk_budget a timed-out chunk reports outcome == success, so
           # timed_out is what actually distinguishes the two.
-          if [ "${{ steps.build.outcome }}" == "success" ] && \
-             [ "${{ steps.build.outputs.timed_out }}" != "true" ]; then
-            push_cache "$CHUNK_REF"
+          if [ "$BUILD_OUTCOME" == "success" ] && [ "$TIMED_OUT" != "true" ]; then
+            transport push --best-effort "$CHUNK_REF" "${files[@]}"
           fi
 
       - name: Save BuildStream sources after checkpoint
@@ -1462,8 +1428,7 @@ jobs:
         id: cache_check
         if: env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}"
+          CHUNK_REF=$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "${{ matrix.chunk }}" "${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}")
           if oras manifest fetch "$CHUNK_REF" > /dev/null 2>&1; then
             echo "cache_hit=true" >> "$GITHUB_OUTPUT"
           else
@@ -1515,8 +1480,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CORE_REPO="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core"
+          CORE_REPO="$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" core latest)"
+          CORE_REPO="${CORE_REPO%:latest}"
           if [[ "$CACHE_TAG" == latest ]]; then
             # The default branch: the exact core key when the plan skipped
             # core, otherwise latest.
@@ -1545,7 +1510,7 @@ jobs:
         run: |
           set -euo pipefail
           for job in $OVERFLOW_NEEDED; do
-            ref="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${job}:${OVERFLOW_RUN_TAG}"
+            ref=$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "$job" "$OVERFLOW_RUN_TAG")
             if python3 .bst-ci/scripts/cas_transport.py exists "$ref"; then
               python3 .bst-ci/scripts/cas_transport.py restore "$ref" "$HOME/.cache/buildstream"
             else
@@ -1563,13 +1528,14 @@ jobs:
           CACHE_KEYS: ${{ needs.planning.outputs.cache_keys }}
         run: |
           set -euo pipefail
-          REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
           for chunk in $EARLY_NEEDED; do
             key=$(echo "$CACHE_KEYS" | jq -r --arg c "$chunk" '.[$c] // empty')
-            base="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${chunk}"
+            # `--`: ARCH_SUFFIX starts with a dash on aarch64.
+            base=$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "$chunk" latest)
+            base="${base%:latest}"
             # The exact key exists only if the early chunk finished; otherwise
             # its salvage push, and whatever is missing is built here.
-            if [ -n "$key" ] && oras manifest fetch "${base}:${CACHE_KEY_PREFIX}${key}" > /dev/null 2>&1; then
+            if [ -n "$key" ] && python3 .bst-ci/scripts/cas_transport.py exists "${base}:${CACHE_KEY_PREFIX}${key}"; then
               python3 .bst-ci/scripts/cas_transport.py restore "${base}:${CACHE_KEY_PREFIX}${key}" "$HOME/.cache/buildstream"
             else
               echo "::warning::${chunk} has no complete archive; this chunk builds what it needs of it"
@@ -1587,10 +1553,12 @@ jobs:
 
       - name: Restore Chunk Cache (fallback to latest)
         if: steps.cache_check.outputs.cache_hit != 'true'
-        run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
+        env:
+          CHUNK: ${{ matrix.chunk }}
+        run: |
           set -euo pipefail
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CHUNK_REPO="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}"
+          CHUNK_REPO="$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "$CHUNK" latest)"
+          CHUNK_REPO="${CHUNK_REPO%:latest}"
           # This ref's own archive when it has one, else the default branch's.
           LATEST_REF="$CHUNK_REPO:latest"
           if [[ "$CACHE_TAG" != latest ]] && python3 .bst-ci/scripts/cas_transport.py exists "$CHUNK_REPO:$CACHE_TAG"; then
@@ -1680,38 +1648,22 @@ jobs:
 
       - name: Push Chunk CAS to GHCR
         if: always() && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
-        run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash; timed_out is only ever "true"
+        env:
+          CHUNK: ${{ matrix.chunk }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          TIMED_OUT: ${{ steps.build.outputs.timed_out }}
+        run: |
           set -euo pipefail
+          transport() { python3 .bst-ci/scripts/cas_transport.py "$@"; }
           # Scope shutdown to this job's workspace, including on shared runners.
-          builders=$(podman ps --quiet --filter "ancestor=$BST2_IMAGE")
-          workspace=$(realpath "$GITHUB_WORKSPACE")
-          for builder in $builders; do
-            if mount_source=$(podman inspect --format '{{range .Mounts}}{{if eq .Destination "/src"}}{{.Source}}{{end}}{{end}}' "$builder"); then
-              if [[ "$mount_source" == "$workspace" ]]; then
-                podman stop --ignore --time 30 "$builder"
-              fi
-            else
-              status=0
-              podman container exists "$builder" || status=$?
-              [[ "$status" == 1 ]] || exit 1
-            fi
-          done
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          LATEST_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CACHE_TAG}"
-          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}"
-          # The archive is a cache too, so the same no-fail policy as
-          # push_cache() below applies. A full disk here failed
-          # chunk4-lvm2-stage1 and skipped the caller's build_final (#106).
-          # Keep 1 GiB free: a full disk has crashed the runner agent before.
-          reserve=$((1024 * 1024 * 1024))
-          avail=$(df -B1 --output=avail "${{ github.workspace }}" | tail -1 | tr -d ' ')
-          echo "disk free before chunk CAS archive: $((avail / 1048576)) MiB"
-          if [ "$avail" -le "$reserve" ]; then
-            echo "::warning::only $((avail / 1048576)) MiB free; skipping the chunk CAS archive and cache push — the next run rebuilds this chunk"
-            exit 0
-          fi
-          # head -c stops the archive before it eats the reserve; zstd then
-          # gets SIGPIPE and the pipeline fails into the warning below.
+          transport stop-builders "$BST2_IMAGE" "$GITHUB_WORKSPACE"
+          LATEST_REF=$(transport ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "$CHUNK" "$CACHE_TAG")
+          CHUNK_REF=$(transport ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" "$CHUNK" "${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}")
+          # The archive is a cache, so a full disk or a failed archive is a
+          # warning, not an error: a full disk failed chunk4-lvm2-stage1 and
+          # skipped the caller's build_final (#106). `--reserve-bytes` keeps
+          # 1 GiB free (a full disk has crashed the runner agent) and makes
+          # `archive` warn and exit 1 when it skips or fails.
           base_list=()
           if [ "$DELTA_CHUNK_ARCHIVES" = "true" ] && [ -f "$RUNNER_TEMP/core-objects.list" ]; then
             base_list=(--base-list "$RUNNER_TEMP/core-objects.list")
@@ -1721,39 +1673,23 @@ jobs:
             cat "$RUNNER_TEMP/public-objects.list" "${base_list[@]:1}" > "$RUNNER_TEMP/archive-base.list"
             base_list=(--base-list "$RUNNER_TEMP/archive-base.list")
           fi
-          if ! python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
-            "$HOME/.cache/buildstream" "${{ github.workspace }}" "cas-${{ matrix.chunk }}.tar.zst" \
-            --reserve-bytes "$reserve" --shards "$CAS_SHARDS" "${base_list[@]}"; then
-            echo "::warning::chunk CAS archive failed (disk free now: $(df -h --output=avail "${{ github.workspace }}" | tail -1)); skipping the cache push — the next run rebuilds this chunk"
+          if ! transport archive "$BST2_IMAGE" "$HOME/.cache/buildstream" "$GITHUB_WORKSPACE" \
+            "cas-$CHUNK.tar.zst" --reserve-bytes "$((1024 * 1024 * 1024))" --shards "$CAS_SHARDS" "${base_list[@]}"; then
             exit 0
           fi
           shopt -s nullglob
-          files=("cas-${{ matrix.chunk }}.tar.zst" "cas-${{ matrix.chunk }}.tar.zst".part*)
+          files=("cas-$CHUNK.tar.zst" "cas-$CHUNK.tar.zst".part*)
           ls -l "${files[@]}"
-          # These tags are a cache, not a deliverable: a failed push costs the
-          # next run some rebuild time, never correctness. Retry transient
-          # registry errors and warn rather than fail — run 33167876228 lost
-          # chunk2-popt to a single GHCR 502 here, and under soft_chunk_budget
-          # one red chunk still skips the caller's build_final and discards
-          # every other chunk's work along with it.
-          push_cache() {
-            for i in 1 2 3; do
-              oras push "$1" "${files[@]/%/:application/vnd.buildstream.cas.tar.zst}" && return 0
-              echo "cache push attempt $i for $1 failed; retrying in $((i * 10))s"
-              sleep "$((i * 10))"
-            done
-            echo "::warning::cache push to $1 failed after 3 attempts — the next run rebuilds this chunk instead of restoring it"
-            return 0
-          }
-
-          push_cache "$LATEST_REF"
+          # These tags are a cache, not a deliverable: `push --best-effort`
+          # retries transient registry errors and warns on a final failure.
+          # Run 33167876228 lost chunk2-popt to a single GHCR 502 here.
+          transport push --best-effort "$LATEST_REF" "${files[@]}"
 
           # The exact-key tag asserts "this chunk built to completion". Under
           # soft_chunk_budget a timed-out chunk reports outcome == success, so
           # timed_out is what actually distinguishes the two.
-          if [ "${{ steps.build.outcome }}" == "success" ] && \
-             [ "${{ steps.build.outputs.timed_out }}" != "true" ]; then
-            push_cache "$CHUNK_REF"
+          if [ "$BUILD_OUTCOME" == "success" ] && [ "$TIMED_OUT" != "true" ]; then
+            transport push --best-effort "$CHUNK_REF" "${files[@]}"
           fi
 
       - name: Save BuildStream sources after checkpoint

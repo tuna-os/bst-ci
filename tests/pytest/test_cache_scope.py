@@ -107,8 +107,8 @@ def pushing_steps():
     for job in ("build_core", "build_deps", "build_early"):
         for item in JOBS[job]["steps"]:
             run = item.get("run", "")
-            # Core pushes with cas_transport.py, chunks with oras.
-            if "oras push" in run or "cas_transport.py push" in run:
+            # Every push goes through cas_transport.py.
+            if "oras push" in run or "cas_transport.py push" in run or "transport push" in run:
                 yield job, item
 
 
@@ -116,10 +116,10 @@ def test_every_reference_a_push_step_builds_uses_the_scope():
     found = 0
     for job, item in pushing_steps():
         for line in item["run"].splitlines():
-            if "ghcr.io/" not in line:
+            if "cas_transport.py ref " not in line and "transport ref " not in line:
                 continue
             found += 1
-            assert line.rstrip().endswith((':${CACHE_TAG}"', ':${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}"')), (
+            assert line.rstrip().endswith(('"$CACHE_TAG")', '"${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}")')), (
                 f"{job} / {item['name']}: {line.strip()}"
             )
     # One core tag, and a rolling plus an exact-key tag in each chunk job.
@@ -129,14 +129,14 @@ def test_every_reference_a_push_step_builds_uses_the_scope():
 def test_no_push_step_writes_the_default_branch_tag():
     for job, item in pushing_steps():
         for line in item["run"].splitlines():
-            if "ghcr.io/" in line:
-                assert ':latest"' not in line, f"{job} / {item['name']}: {line.strip()}"
+            if "transport ref " in line:
+                assert not line.rstrip().endswith(" latest)"), f"{job} / {item['name']}: {line.strip()}"
 
 
 def test_the_chunk_hit_check_reads_the_scoped_exact_key_tag():
     for job in ("build_deps", "build_early"):
         run = step(job, "Check GHCR for cached chunk")["run"]
-        assert ":${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}" in run
+        assert '"${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}")' in run
 
 
 def test_the_planning_skip_lookup_uses_the_scoped_exact_keys():
@@ -153,6 +153,12 @@ SCOPE = "ref-0123456789abcdef"
 STUBS = {
     "python3": """#!/bin/bash
 echo "python3 $*" >> "$CALLS"
+if [ "$2" = ref ]; then
+  # ref -- repository image_name arch_suffix stage tag
+  repo=${4,,}
+  echo "ghcr.io/$repo/cache-$5$6-$7:$8"
+  exit 0
+fi
 if [ "$2" = exists ]; then
   grep -Fxq "$3" "$PRESENT" && exit 0
   exit 1
@@ -201,6 +207,7 @@ def run_step(tmp_path, job, name, cache_tag, present=(), extra_env=None):
         "ARCH_SUFFIX": "",
         "CACHE_TAG": cache_tag,
         "CACHE_KEY_PREFIX": "" if cache_tag == "latest" else cache_tag + "-",
+        "CHUNK": "chunk3-glib",
         "CHUNK_CACHE_KEY": "chunkkey",
         "CORE_KEY": "corekey",
         "CORE_TAG": "latest",
@@ -228,7 +235,8 @@ def run_step(tmp_path, job, name, cache_tag, present=(), extra_env=None):
         for line in calls.read_text().splitlines()
         # The overflow restore also snapshots core's objects for its delta
         # archive. That is not a cache-reference choice.
-        if "cas_transport.py snapshot " not in line
+        # `ref` only formats a reference; its result shows in the later calls.
+        if "cas_transport.py snapshot " not in line and "cas_transport.py ref " not in line
     ]
 
 
@@ -331,7 +339,7 @@ def test_early_chunk_restore_uses_the_scoped_exact_key(tmp_path):
         SCOPE,
         present=[f"{PACKAGES}-chunk3-glib:{SCOPE}-earlykey"],
     ) == [
-        f"oras manifest fetch {PACKAGES}-chunk3-glib:{SCOPE}-earlykey",
+        f"python3 .bst-ci/scripts/cas_transport.py exists {PACKAGES}-chunk3-glib:{SCOPE}-earlykey",
         f"python3 .bst-ci/scripts/cas_transport.py restore {PACKAGES}-chunk3-glib:{SCOPE}-earlykey",
     ]
 
@@ -344,7 +352,7 @@ def test_early_chunk_restore_falls_back_to_the_scoped_rolling_tag(tmp_path):
         SCOPE,
         present=[f"{PACKAGES}-chunk3-glib:{SCOPE}"],
     ) == [
-        f"oras manifest fetch {PACKAGES}-chunk3-glib:{SCOPE}-earlykey",
+        f"python3 .bst-ci/scripts/cas_transport.py exists {PACKAGES}-chunk3-glib:{SCOPE}-earlykey",
         f"python3 .bst-ci/scripts/cas_transport.py exists {PACKAGES}-chunk3-glib:{SCOPE}",
         f"python3 .bst-ci/scripts/cas_transport.py restore {PACKAGES}-chunk3-glib:{SCOPE}",
     ]
@@ -352,7 +360,7 @@ def test_early_chunk_restore_falls_back_to_the_scoped_rolling_tag(tmp_path):
 
 def test_early_chunk_restore_falls_back_to_the_default_branch(tmp_path):
     assert run_step(tmp_path, "build_deps", "Restore early chunk caches", SCOPE) == [
-        f"oras manifest fetch {PACKAGES}-chunk3-glib:{SCOPE}-earlykey",
+        f"python3 .bst-ci/scripts/cas_transport.py exists {PACKAGES}-chunk3-glib:{SCOPE}-earlykey",
         f"python3 .bst-ci/scripts/cas_transport.py exists {PACKAGES}-chunk3-glib:{SCOPE}",
         f"python3 .bst-ci/scripts/cas_transport.py restore {PACKAGES}-chunk3-glib:latest",
     ]

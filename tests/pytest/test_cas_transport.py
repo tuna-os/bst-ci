@@ -18,6 +18,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPT_PATH = Path(__file__).resolve().parent.parent.parent / "scripts" / "cas_transport.py"
 
@@ -184,6 +185,12 @@ def test_ref_cli_prints_the_reference(stubs):
     result = stubs.run("ref", "Tuna-OS/Tromso", "tromso", "", "core", "latest")
     assert result.returncode == 0
     assert result.stdout.strip() == REF
+
+
+def test_ref_cli_accepts_leading_dash_arch_suffix_after_double_dash(stubs):
+    result = stubs.run("ref", "--", "Tuna-OS/Tromso", "tromso", "-aarch64", "core", "latest")
+    assert result.returncode == 0
+    assert result.stdout.strip() == "ghcr.io/tuna-os/tromso/cache-tromso-aarch64-core:latest"
 
 
 # ── exists ──────────────────────────────────────────────────────────
@@ -754,3 +761,17 @@ def test_push_sends_every_shard_as_a_layer(stubs, tmp_path):
     assert stubs.run("push", REF, *files).returncode == 0
     push = next(c for c in stubs.calls("oras") if c[1] == "push")
     assert push[2:] == [REF, *(f"{f}:{cas_transport.MEDIA_TYPE}" for f in files)]
+
+
+def test_multirunner_build_jobs_use_cas_transport():
+    workflow = SCRIPT_PATH.parent.parent / ".github" / "workflows" / "multirunner-build.yml"
+    jobs = yaml.safe_load(workflow.read_text())["jobs"]
+    for job_name in ("build_core", "build_core_overflow", "build_deps", "build_early"):
+        for step in jobs[job_name]["steps"]:
+            run = step.get("run", "")
+            assert "ghcr.io/" not in run, f"{job_name} / {step.get('name')} hand-builds a GHCR ref"
+            assert "podman stop" not in run, f"{job_name} / {step.get('name')} stops builders inline"
+            assert "oras push" not in run, f"{job_name} / {step.get('name')} pushes CAS inline"
+            assert "oras manifest fetch" not in run or step.get("id") == "cache_check", (
+                f"{job_name} / {step.get('name')} checks manifest inline instead of cas_transport exists"
+            )
