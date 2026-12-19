@@ -993,3 +993,53 @@ def test_multirunner_build_jobs_use_cas_transport():
             assert "oras manifest fetch" not in run or step.get("id") == "cache_check", (
                 f"{job_name} / {step.get('name')} checks manifest inline instead of cas_transport exists"
             )
+
+
+def _tar_stream(entries):
+    import io
+    import tarfile
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for info, data in entries:
+            tar.addfile(info, io.BytesIO(data) if data is not None else None)
+    buf.seek(0)
+    return buf
+
+
+def test_extract_final_tar_refuses_to_write_through_symlink(tmp_path):
+    import tarfile
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    link = tarfile.TarInfo("x")
+    link.type = tarfile.SYMTYPE
+    link.linkname = str(outside)
+    evil = tarfile.TarInfo("x/evil")
+    evil.size = 4
+    stream = _tar_stream([(link, None), (evil, b"evil")])
+    with pytest.raises(SystemExit, match="symlink"):
+        cas_transport._extract_final_tar(stream, str(staging))
+    assert not (outside / "evil").exists()
+
+
+def test_extract_final_tar_refuses_hardlink_through_symlink(tmp_path):
+    import tarfile
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "f").write_text("secret")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    link = tarfile.TarInfo("x")
+    link.type = tarfile.SYMTYPE
+    link.linkname = str(outside)
+    hard = tarfile.TarInfo("h")
+    hard.type = tarfile.LNKTYPE
+    hard.linkname = "x/f"
+    stream = _tar_stream([(link, None), (hard, None)])
+    with pytest.raises(SystemExit, match="symlink"):
+        cas_transport._extract_final_tar(stream, str(staging))
+    assert not (staging / "h").exists()

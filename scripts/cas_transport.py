@@ -253,6 +253,23 @@ def stream_blob(reference, digest, size, out, offset=0, token_source=None, opene
     return sha
 
 
+def _make_dirs_nofollow(root, path):
+    """Create `path` under `root`, refusing to pass through any symlink."""
+    rel = os.path.relpath(path, root)
+    if rel == ".":
+        return
+    current = root
+    for part in rel.split(os.sep):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise SystemExit(f"final archive writes through a symlink: {current!r}")
+        try:
+            os.mkdir(current)
+        except FileExistsError:
+            if not os.path.isdir(current):
+                raise SystemExit(f"final archive path is not a directory: {current!r}") from None
+
+
 def _extract_final_tar(stream, staging_dir):
     """Extract a verified final-artifact tar stream into `staging_dir`.
 
@@ -275,22 +292,25 @@ def _extract_final_tar(stream, staging_dir):
                 raise SystemExit(f"unsafe path traversal in final archive: {raw_name!r}")
             target = os.path.join(staging_root, name)
             if member.isdir():
-                os.makedirs(target, exist_ok=True)
+                _make_dirs_nofollow(staging_root, target)
                 created_dirs.add(target)
                 continue
             parent = os.path.dirname(target)
             if parent not in created_dirs:
-                os.makedirs(parent, exist_ok=True)
+                _make_dirs_nofollow(staging_root, parent)
                 created_dirs.add(parent)
             if os.path.lexists(target):
                 os.unlink(target)
             if member.issym():
                 os.symlink(member.linkname, target)
+                created_dirs.clear()
             elif member.islnk():
                 link_norm = os.path.normpath(member.linkname)
                 if member.linkname.startswith("/") or link_norm == ".." or link_norm.startswith("../"):
                     raise SystemExit(f"unsafe hardlink in final archive: {member.linkname!r}")
-                os.link(os.path.join(staging_root, link_norm), target)
+                source = os.path.join(staging_root, link_norm)
+                _make_dirs_nofollow(staging_root, os.path.dirname(source))
+                os.link(source, target, follow_symlinks=False)
             elif member.isfile():
                 src = archive.extractfile(member)
                 if src is None:
