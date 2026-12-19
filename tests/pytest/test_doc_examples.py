@@ -13,7 +13,9 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github/workflows"
-USES = re.compile(r"^tuna-os/bst-ci/\.github/workflows/([^@]+)@\S+$")
+USES = re.compile(r"^tuna-os/bst-ci/\.github/workflows/([^@]+)@(\S+)$")
+# A full commit SHA, or a placeholder for one such as <sha>.
+COMMIT_REF = re.compile(r"^(?:[0-9a-f]{40}|<[^<>\s]+>)$")
 FENCE = re.compile(r"^```ya?ml[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
 
 
@@ -25,7 +27,7 @@ def markdown_files():
 
 
 def caller_examples():
-    """Yield (location, workflow file name, `with:` mapping) per example job."""
+    """Yield (location, workflow file name, ref, `with:` mapping) per example job."""
     for md in markdown_files():
         text = md.read_text()
         for match in FENCE.finditer(text):
@@ -37,7 +39,7 @@ def caller_examples():
             for job in doc["jobs"].values():
                 uses = USES.match(str((job or {}).get("uses", "")))
                 if uses:
-                    yield location, uses.group(1), job.get("with") or {}
+                    yield location, uses.group(1), uses.group(2), job.get("with") or {}
 
 
 def declared_inputs(workflow_file):
@@ -60,13 +62,29 @@ def test_every_reusable_workflow_has_a_checked_example():
         if "workflow_call" in (yaml.safe_load(p.read_text()).get(True) or {})
     }
     assert reusable, "no reusable workflows found"
-    assert reusable - INTERNAL <= {name for _, name, _ in EXAMPLES}
+    assert reusable - INTERNAL <= {name for _, name, _, _ in EXAMPLES}
+
+
+@pytest.mark.parametrize(
+    "location,workflow_file,ref",
+    [(loc, name, ref) for loc, name, ref, _ in EXAMPLES],
+    ids=[f"{loc}:{name}" for loc, name, _, _ in EXAMPLES],
+)
+def test_example_pins_a_commit(location, workflow_file, ref):
+    # The caller's job token goes to the code that the ref names, and
+    # multirunner-build.yml asks for `packages: write`. A branch ref runs each
+    # new push to that branch in the caller with no change in the caller's
+    # repository. This repository has no tags, so a commit is the only fixed ref.
+    assert COMMIT_REF.match(ref), (
+        f"{location} calls {workflow_file}@{ref}; an example must name a "
+        "commit SHA or a placeholder such as <sha>, not a branch"
+    )
 
 
 @pytest.mark.parametrize(
     "location,workflow_file,with_",
-    EXAMPLES,
-    ids=[f"{loc}:{name}" for loc, name, _ in EXAMPLES],
+    [(loc, name, with_) for loc, name, _, with_ in EXAMPLES],
+    ids=[f"{loc}:{name}" for loc, name, _, _ in EXAMPLES],
 )
 def test_example_passes_only_declared_inputs(location, workflow_file, with_):
     assert (WORKFLOWS / workflow_file).is_file(), (

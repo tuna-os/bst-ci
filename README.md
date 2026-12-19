@@ -40,7 +40,7 @@ Each CI fix had to go in twice, and it was easy to forget one copy.
 ```yaml
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@main
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@<sha>  # a commit SHA of this repo, not a branch: see "Versioning"
     with:
       image_name: your-image
       bst_target: oci/your-image.bst
@@ -714,7 +714,7 @@ Consumers do not copy the lint commands into their CI. They call
 ```yaml
 jobs:
   lint-bst:
-    uses: tuna-os/bst-ci/.github/workflows/lint-bst.yml@main
+    uses: tuna-os/bst-ci/.github/workflows/lint-bst.yml@<sha>  # a commit SHA of this repo, not a branch: see "Versioning"
     with:
       elements_roots: elements  # optional; separate more roots with spaces
       strict: false             # optional

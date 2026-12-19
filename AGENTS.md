@@ -17,7 +17,7 @@ Nothing here builds an image. It publishes an interface that other repos call:
 ```yaml
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@main
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@<sha>  # a commit SHA, not a branch
     with:
       image_name: your-image
       bst_target: oci/your-image.bst
