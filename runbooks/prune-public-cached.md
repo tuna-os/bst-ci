@@ -81,10 +81,21 @@ Post both tables on #152. Default-on is decided from those numbers.
   changes. The canary has no remote caches, so the public list is empty and
   the archives stay whole; passes 2 and 3 restore from those archives to
   confirm the pruned archive path is sound.
-- Still to do: a draft PR in tuna-os/ohio that pins this bst-ci ref with
-  `prune_public_cached: true`; its `run_metrics.py` phase timings compared
-  with baseline run 49053576648; then the decisions on default-on and on the
-  rest of step 5 (#152).
+- The two `canary.yml` runs on main that should have exercised the prune,
+  50455693177 and 50461365524, were both cancelled before any job ran. Nothing
+  in the change caused that. So the canary has not yet run the list and
+  `--base-list` steps on a fresh salt; they will run on the next canary that a
+  pipeline change triggers.
+- The canary configures no remote caches. Its public list is therefore always
+  empty, and it can only show that the opt-in path does not break a build.
+  Whether pruned archives restore correctly, and how much time the prune
+  saves, can only be measured on a caller that has public remotes, such as
+  Ohio.
+- Still to do: the Ohio experiment is tracked as a follow-up issue,
+  tuna-os/ohio#302. It asks for a draft PR that pins this bst-ci ref with
+  `prune_public_cached: true`, and for its `run_metrics.py` phase timings,
+  compared with baseline run 49053576648, posted on #152. The default-on
+  decision and the rest of step 5 still wait for those numbers.
 
 ## Rolling back
 
