@@ -1,7 +1,6 @@
 """End-to-end CLI tests for CAS archive/snapshot/push/exists and developer bootstrap states."""
 
 import hashlib
-import json
 import tarfile
 from pathlib import Path
 
