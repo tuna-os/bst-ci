@@ -14,13 +14,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  yamllint:
-    name: YAML Lint
+  test:
+    name: Test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+
       - name: Run yamllint
         uses: ibiqlik/action-yamllint@v3.1.1
         with:
@@ -39,47 +40,20 @@ jobs:
                 level: warning
                 max-spaces-inside: 1
 
-  actionlint:
-    name: actionlint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
       - name: Run actionlint on workflows
         uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
         with:
           args: -color
 
-  pytest:
-    name: Python Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.15'
       - name: Install dependencies
-        run: pip install pytest pytest-cov pyyaml
-      - name: Run pytest (offline, no BuildStream/podman required)
-        run: pytest tests/pytest/ -v --tb=short --cov=scripts --cov-fail-under=45
-
-  ruff:
-    name: Python Lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: '3.15'
+        run: pip install pytest pytest-cov pyyaml ruff
       # ruff.toml has configured these rules since the repo was created, but
       # nothing ran them, so the tree had drifted out of compliance. Enforce
       # it here rather than leave the config decorative.
-      - name: Install ruff
-        run: pip install ruff
       - name: Run ruff
         run: ruff check .
+      - name: Run pytest (offline, no BuildStream/podman required)
+        run: pytest tests/pytest/ -v --tb=short --cov=scripts --cov-fail-under=45
