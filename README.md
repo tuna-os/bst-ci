@@ -604,7 +604,8 @@ push build on `testing`. That build put its artifacts in Dakota's cache. Then
   caller's options and overrides do not change.
 - It mirrors the patch queue directories. It copies Dakota's patch files and
   deletes the caller's other files. It keeps the caller's own patches that
-  match `keep`, which by default means numbers 0100 and higher.
+  match `keep`, which by default means numbers 0100 to 0199. Pass more
+  globs in `keep` to keep other names.
 - It copies regular files only. A symbolic link in Dakota's files is an
   error, and the run stops before the pull request.
 
