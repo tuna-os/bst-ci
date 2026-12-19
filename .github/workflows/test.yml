@@ -58,4 +58,4 @@ jobs:
       - name: Run pytest (offline, no BuildStream/podman required)
         env:
           COVERAGE_FILE: ${{ github.workspace }}/.coverage
-        run: pytest tests/pytest/ -v --tb=short --cov=scripts --cov-report=term-missing --cov-fail-under=45
+        run: pytest tests/pytest/ tests/e2e/ -v --tb=short --cov=scripts --cov-report=term-missing --cov-fail-under=45
