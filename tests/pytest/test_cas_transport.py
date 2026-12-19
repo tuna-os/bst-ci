@@ -18,6 +18,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPT_PATH = Path(__file__).resolve().parent.parent.parent / "scripts" / "cas_transport.py"
 
@@ -184,6 +185,12 @@ def test_ref_cli_prints_the_reference(stubs):
     result = stubs.run("ref", "Tuna-OS/Tromso", "tromso", "", "core", "latest")
     assert result.returncode == 0
     assert result.stdout.strip() == REF
+
+
+def test_ref_cli_accepts_leading_dash_arch_suffix_after_double_dash(stubs):
+    result = stubs.run("ref", "--", "Tuna-OS/Tromso", "tromso", "-aarch64", "core", "latest")
+    assert result.returncode == 0
+    assert result.stdout.strip() == "ghcr.io/tuna-os/tromso/cache-tromso-aarch64-core:latest"
 
 
 # ── exists ──────────────────────────────────────────────────────────
@@ -754,3 +761,285 @@ def test_push_sends_every_shard_as_a_layer(stubs, tmp_path):
     assert stubs.run("push", REF, *files).returncode == 0
     push = next(c for c in stubs.calls("oras") if c[1] == "push")
     assert push[2:] == [REF, *(f"{f}:{cas_transport.MEDIA_TYPE}" for f in files)]
+
+
+# ── final archive ───────────────────────────────────────────────────
+
+
+def _make_final_trees(workspace):
+    out = workspace / ".build-out"
+    (out / "blobs/sha256").mkdir(parents=True)
+    (out / ".dakota").mkdir(parents=True)
+    (out / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}\n')
+    (out / "index.json").write_text('{"schemaVersion":2,"manifests":[]}\n')
+    (out / ".dakota/ownership-final.json").write_text('{"schema":3}\n')
+    blob_names = []
+    for i in range(16):
+        digest = hashlib.sha256(f"layer-blob-{i}".encode()).hexdigest()
+        (out / "blobs/sha256" / digest).write_text(f"layer-blob-{i}")
+        blob_names.append(f".build-out/blobs/sha256/{digest}")
+    variant = workspace / ".build-out-retro"
+    (variant / "etc").mkdir(parents=True)
+    (variant / "etc/retro.conf").write_text("enabled=1\n")
+    (variant / "etc/link-abs").symlink_to("/usr/share/retro/theme")
+    return blob_names
+
+
+def test_ref_formats_final_stage_with_and_without_arch():
+    assert (
+        cas_transport.ref("Tuna-OS/Brussels", "xfce-linux", "", "final", "529ddb0d")
+        == "ghcr.io/tuna-os/brussels/cache-xfce-linux-final:529ddb0d"
+    )
+    assert (
+        cas_transport.ref("tuna-os/brussels", "xfce-linux", "-aarch64", "final", "529ddb0d")
+        == "ghcr.io/tuna-os/brussels/cache-xfce-linux-aarch64-final:529ddb0d"
+    )
+
+
+def test_shard_of_spreads_oci_blobs_and_keeps_metadata_in_shard_0():
+    blob = ".build-out/blobs/sha256/0b" + "c" * 62
+    assert cas_transport.shard_of(blob, 4) == 0x0B % 4
+    assert cas_transport.shard_of(".build-out/index.json", 4) == 0
+    assert cas_transport.shard_of(".build-out-retro/etc/retro.conf", 4) == 0
+
+
+def test_archive_final_and_restore_final_round_trip_with_shards_and_resume(stubs, registry, tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    blob_names = _make_final_trees(workspace)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    result = stubs.run(
+        "archive-final",
+        workspace,
+        out,
+        "final.tar.zst",
+        ".build-out",
+        ".build-out-retro",
+        "--bst2-image",
+        "bst2:pin",
+        "--shards",
+        "4",
+    )
+    assert result.returncode == 0, result.stderr
+    files = cas_transport.shard_files("final.tar.zst", 4)
+    assert sorted(p.name for p in out.iterdir()) == sorted(files)
+
+    registry.publish_layers(stubs, [(out / f).read_bytes() for f in files])
+    registry.cut_after = 2000
+
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    res = stubs.run("restore-final", registry.ref, dest)
+    assert res.returncode == 0, res.stderr
+    assert (dest / ".build-out/oci-layout").read_text() == '{"imageLayoutVersion":"1.0.0"}\n'
+    assert (dest / ".build-out/.dakota/ownership-final.json").read_text() == '{"schema":3}\n'
+    assert (dest / ".build-out-retro/etc/retro.conf").read_text() == "enabled=1\n"
+    assert os.readlink(dest / ".build-out-retro/etc/link-abs") == "/usr/share/retro/theme"
+    for name in blob_names:
+        assert (dest / name).is_file()
+    assert not [p for p in dest.iterdir() if p.name.startswith(".final-restore-")]
+
+
+def test_archive_final_works_without_bst2_image(stubs, registry, tmp_path):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    _make_final_trees(workspace)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    result = stubs.run("archive-final", workspace, out, "final.tar.zst", ".build-out", "--shards", "2")
+    assert result.returncode == 0, result.stderr
+    assert not [c for c in stubs.calls("podman") if c[1] == "run"]
+    files = cas_transport.shard_files("final.tar.zst", 2)
+    registry.publish_layers(stubs, [(out / f).read_bytes() for f in files])
+
+    dest = tmp_path / "dest"
+    assert stubs.run("restore-final", registry.ref, dest).returncode == 0
+    assert (dest / ".build-out/index.json").is_file()
+
+
+def test_restore_final_fails_cleanly_when_deleted_or_corrupt(stubs, registry, tmp_path):
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "keep.txt").write_text("existing")
+
+    # Deleted / missing manifest fails so caller falls back to full build.
+    missing = stubs.run("restore-final", REF, dest)
+    assert missing.returncode != 0
+    assert "not on GHCR" in missing.stderr
+    assert (dest / "keep.txt").read_text() == "existing"
+
+    # Corrupt layer fails and leaves no partial .build-out or staging dir.
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    _make_final_trees(workspace)
+    out = tmp_path / "out"
+    out.mkdir()
+    assert stubs.run("archive-final", workspace, out, "final.tar.zst", ".build-out").returncode == 0
+    data = (out / "final.tar.zst").read_bytes()
+    digest = registry.publish(stubs, data)
+    registry.blobs[digest] = data[:-1] + bytes([data[-1] ^ 1])
+
+    corrupt = stubs.run("restore-final", registry.ref, dest)
+    assert corrupt.returncode != 0
+    assert "the manifest says" in corrupt.stderr
+    assert not (dest / ".build-out").exists()
+    assert not [p for p in dest.iterdir() if p.name.startswith(".final-restore-")]
+
+    # Missing blob (404) also fails cleanly.
+    registry.blobs.clear()
+    gone = stubs.run("restore-final", registry.ref, dest)
+    assert gone.returncode != 0
+    assert "HTTP 404" in gone.stderr
+    assert not (dest / ".build-out").exists()
+
+
+def test_archive_final_rejects_traversal_and_respects_reserve(stubs, tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    out = tmp_path / "out"
+    out.mkdir()
+    assert stubs.run("archive-final", ws, out, "f.tar.zst", "../outside").returncode != 0
+    assert stubs.run("archive-final", ws, out, "f.tar.zst", "/etc/passwd").returncode != 0
+
+    (ws / ".build-out").mkdir()
+    (ws / ".build-out/x").write_text("x")
+    huge = 1 << 62
+    res = stubs.run("archive-final", ws, out, "f.tar.zst", ".build-out", "--reserve-bytes", huge)
+    assert res.returncode == 1
+    assert "skipping the final archive" in res.stdout
+
+
+# ── scratch mount / drop ────────────────────────────────────────────
+
+
+def _install_scratch_stubs(tmp_path, mounted=False, mount_rc=0):
+    bin_dir = tmp_path / "bin"
+    state = tmp_path / "mounted.flag"
+    if mounted:
+        state.write_text("1")
+    for name, body in (
+        ("sudo", 'exec "$@"\n'),
+        ("mountpoint", f'[ -f "{state}" ]\n'),
+        ("mkfs.ext4", 'echo "mkfs.ext4:$*" >> "$STUB_LOG"\n'),
+        ("mkfs.xfs", 'echo "mkfs.xfs:$*" >> "$STUB_LOG"\n'),
+        (
+            "mount",
+            f'echo "mount:$*" >> "$STUB_LOG"\n'
+            f'if [ {mount_rc} -ne 0 ]; then exit {mount_rc}; fi\n'
+            f'touch "{state}"\n',
+        ),
+        ("umount", f'echo "umount:$*" >> "$STUB_LOG"\nrm -f "{state}"\n'),
+        ("chown", 'echo "chown:$*" >> "$STUB_LOG"\n'),
+    ):
+        p = bin_dir / name
+        p.write_text("#!/bin/sh\n" + body)
+        p.chmod(0o755)
+    return bin_dir, tmp_path / "stub-log.jsonl", state
+
+
+def test_scratch_mount_and_drop_lifecycle(stubs, tmp_path):
+    _bin, log, state = _install_scratch_stubs(tmp_path)
+    mount_dir = tmp_path / "cache" / "buildstream"
+    image = tmp_path / "cache" / "buildstream.img"
+
+    res = stubs.run("scratch-mount", mount_dir, "--size", "64G", "--fstype", "ext4")
+    assert res.returncode == 0, res.stderr
+    assert mount_dir.is_dir()
+    assert image.is_file()
+    assert image.stat().st_size == 64 * 1024**3
+    assert state.exists()
+    events = log.read_text().splitlines()
+    assert any(line.startswith("mkfs.ext4:-F -m 0 -q ") for line in events)
+    assert any(line.startswith("mount:-o loop ") for line in events)
+
+    # Idempotent when already mounted.
+    before = len(events)
+    assert stubs.run("scratch-mount", mount_dir).returncode == 0
+    assert len(log.read_text().splitlines()) == before
+
+    # scratch-drop unmounts and removes the sparse image file.
+    drop = stubs.run("scratch-drop", mount_dir)
+    assert drop.returncode == 0, drop.stderr
+    assert not state.exists()
+    assert not image.exists()
+    assert any(line.startswith("umount:") for line in log.read_text().splitlines())
+
+    # Idempotent when already dropped.
+    assert stubs.run("scratch-drop", mount_dir).returncode == 0
+
+
+def test_scratch_mount_cleans_image_when_mount_fails(stubs, tmp_path):
+    _install_scratch_stubs(tmp_path, mount_rc=1)
+    mount_dir = tmp_path / "cache" / "buildstream"
+    image = tmp_path / "cache" / "custom.img"
+
+    res = stubs.run("scratch-mount", mount_dir, "--image", image, "--fstype", "xfs")
+    assert res.returncode != 0
+    assert not image.exists()
+
+
+def test_multirunner_build_jobs_use_cas_transport():
+    workflow = SCRIPT_PATH.parent.parent / ".github" / "workflows" / "multirunner-build.yml"
+    jobs = yaml.safe_load(workflow.read_text())["jobs"]
+    for job_name in ("build_core", "build_core_overflow", "build_deps", "build_early"):
+        for step in jobs[job_name]["steps"]:
+            run = step.get("run", "")
+            assert "ghcr.io/" not in run, f"{job_name} / {step.get('name')} hand-builds a GHCR ref"
+            assert "podman stop" not in run, f"{job_name} / {step.get('name')} stops builders inline"
+            assert "oras push" not in run, f"{job_name} / {step.get('name')} pushes CAS inline"
+            assert "oras manifest fetch" not in run or step.get("id") == "cache_check", (
+                f"{job_name} / {step.get('name')} checks manifest inline instead of cas_transport exists"
+            )
+
+
+def _tar_stream(entries):
+    import io
+    import tarfile
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for info, data in entries:
+            tar.addfile(info, io.BytesIO(data) if data is not None else None)
+    buf.seek(0)
+    return buf
+
+
+def test_extract_final_tar_refuses_to_write_through_symlink(tmp_path):
+    import tarfile
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    link = tarfile.TarInfo("x")
+    link.type = tarfile.SYMTYPE
+    link.linkname = str(outside)
+    evil = tarfile.TarInfo("x/evil")
+    evil.size = 4
+    stream = _tar_stream([(link, None), (evil, b"evil")])
+    with pytest.raises(SystemExit, match="symlink"):
+        cas_transport._extract_final_tar(stream, str(staging))
+    assert not (outside / "evil").exists()
+
+
+def test_extract_final_tar_refuses_hardlink_through_symlink(tmp_path):
+    import tarfile
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "f").write_text("secret")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    link = tarfile.TarInfo("x")
+    link.type = tarfile.SYMTYPE
+    link.linkname = str(outside)
+    hard = tarfile.TarInfo("h")
+    hard.type = tarfile.LNKTYPE
+    hard.linkname = "x/f"
+    stream = _tar_stream([(link, None), (hard, None)])
+    with pytest.raises(SystemExit, match="symlink"):
+        cas_transport._extract_final_tar(stream, str(staging))
+    assert not (staging / "h").exists()

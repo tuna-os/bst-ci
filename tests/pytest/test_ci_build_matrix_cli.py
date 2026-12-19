@@ -312,3 +312,121 @@ def test_early_chunks_off_keeps_the_plan(tmp_path):
     assert sorted(default["matrix"].values()) == ["apps.bst", "boot.bst kernel.bst"] or sorted(
         default["matrix"].values()
     ) == ["apps.bst", "kernel.bst boot.bst"]
+
+
+def test_offline_plan_replay_with_variant_layers_updates_final_key(tmp_path):
+    plan = [
+        _framed("core/glibc.bst", "wait", "k1"),
+        _framed("leaf/a.bst", "wait", "k2", build=["core/glibc.bst"]),
+        _framed("oci/xfce-linux.bst", "wait", "529ddb0ddeadbeef", build=["leaf/a.bst"]),
+        _framed("oci/layers/brussels-retro.bst", "wait", "0737148acafebabe"),
+    ]
+    (tmp_path / "base").mkdir()
+    (tmp_path / "var").mkdir()
+    (tmp_path / "fin").mkdir()
+    env = {"PLAN_STRATEGY": "single_owner", "EXTRA_FINAL_TARGETS": "oci/layers/brussels-retro.bst"}
+    base, _ = run_matrix_env(tmp_path / "base", plan, "oci/xfce-linux.bst", 2, 200, env)
+    changed_var, _ = run_matrix_env(
+        tmp_path / "var",
+        [line.replace("0737148acafebabe", "0737148acafebabf") for line in plan],
+        "oci/xfce-linux.bst",
+        2,
+        200,
+        env,
+    )
+    changed_fin, _ = run_matrix_env(
+        tmp_path / "fin",
+        [line.replace("529ddb0ddeadbeef", "529ddb0ddeadbee0") for line in plan],
+        "oci/xfce-linux.bst",
+        2,
+        200,
+        env,
+    )
+    assert base["final_key"].startswith("529ddb0ddeadbeef-")
+    assert base["final_key"] != changed_var["final_key"]
+    assert base["final_key"] != changed_fin["final_key"]
+    # Variant layers stay out of core and chunks.
+    planned = base["core"] + " " + " ".join(base["matrix"].values())
+    assert "brussels-retro.bst" not in planned
+
+
+def test_plan_summary_counts(tmp_path):
+    run_matrix(
+        tmp_path,
+        [
+            "core/glibc.bst||wait||key1",
+            "core/systemd.bst||cached||key2",
+            "leaf/a.bst||wait||key3",
+            "leaf/b.bst||wait||key4",
+            "target.bst||wait||key5",
+        ],
+        target="target.bst",
+        num_chunks=2,
+        core_split=2,
+    )
+    summary = (tmp_path / "plan-summary.md").read_text()
+    assert "### Build plan" in summary
+    assert "| Total in `bst show` | 5 |" in summary
+    # systemd is cached, so 4 of the 5 elements are planned; the target is
+    # built by build_final, leaving one leaf -> one chunk.
+    assert "| Cached locally | 1 |" in summary
+    assert "| Planned (uncached) | 4 |" in summary
+    assert "| Core | 2 |" in summary
+    assert "| Chunks | 1 |" in summary
+
+
+def test_plan_keys_name_every_planned_element(tmp_path):
+    # element_cache (bst-ci#187) pushes and pulls exactly these keys.
+    run_matrix(
+        tmp_path,
+        ["core/glibc.bst||wait||key1", "leaf/a.bst||cached||key2", "target.bst||wait||key3"],
+        target="target.bst",
+        num_chunks=1,
+        core_split=1,
+    )
+    # The final target is left out: only the final job builds it.
+    assert (tmp_path / "plan-keys.txt").read_text() == "core/glibc.bst=key1\n"
+
+
+def test_nothing_to_build_writes_empty_plan_keys(tmp_path):
+    run_matrix(tmp_path, ["target.bst||cached||key1"], target="target.bst", num_chunks=1, core_split=1)
+    assert (tmp_path / "plan-keys.txt").read_text() == ""
+
+
+def test_final_keys_name_the_peeled_sinks(tmp_path):
+    # single_owner peels the cheap aggregate off for the final job, so no
+    # build job makes it; final-keys.txt names it for the caller's pull.
+    plan = [_framed("base.bst", "wait", "kb")]
+    plan += [_framed(f"a{i}.bst", "wait", f"k{i}", build=["base.bst"]) for i in range(1, 5)]
+    plan += [
+        _framed("agg.bst", "wait", "kg", build=[f"a{i}.bst" for i in range(1, 5)]),
+        _framed("tool.bst", "wait", "kt"),
+        _framed("target.bst", "wait", "kx", build=["agg.bst", "tool.bst"]),
+    ]
+    minutes = {"base.bst": 1, "agg.bst": 1, "tool.bst": 1}
+    minutes.update({f"a{i}.bst": 10 for i in range(1, 5)})
+    (tmp_path / "times.json").write_text(json.dumps({"seconds": {n: [m * 60] for n, m in minutes.items()}}))
+    data, err = run_matrix_env(
+        tmp_path, plan, "target.bst", 4, 200,
+        {"PLAN_STRATEGY": "single_owner", "PLAN_TIMES": str(tmp_path / "times.json")},
+    )
+    assert "final job builds agg.bst" in err
+    assert "agg.bst" not in " ".join(data["matrix"].values()).split() + data["core"].split()
+    assert (tmp_path / "final-keys.txt").read_text() == "agg.bst=kg\n"
+    assert "agg.bst=kg\n" in (tmp_path / "plan-keys.txt").read_text()
+
+
+def test_final_keys_empty_when_every_element_has_a_job(tmp_path):
+    run_matrix(
+        tmp_path,
+        ["core/glibc.bst||wait||key1", "leaf/a.bst||wait||key2", "target.bst||wait||key3"],
+        target="target.bst",
+        num_chunks=1,
+        core_split=1,
+    )
+    assert (tmp_path / "final-keys.txt").read_text() == ""
+
+
+def test_nothing_to_build_writes_empty_final_keys(tmp_path):
+    run_matrix(tmp_path, ["target.bst||cached||key1"], target="target.bst", num_chunks=1, core_split=1)
+    assert (tmp_path / "final-keys.txt").read_text() == ""

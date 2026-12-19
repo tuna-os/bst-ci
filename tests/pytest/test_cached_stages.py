@@ -47,6 +47,22 @@ def test_a_stage_without_a_key_always_runs():
     assert result["core_cached"] is False
 
 
+def test_a_ref_prefix_scopes_the_exact_key_lookup():
+    present = {f"{BASE}-early0-linux:ref-abc-k-early", f"{BASE}-core:ref-abc-corekey"}
+    result = cs.plan(BASE, DATA, prefix="ref-abc-", run=fake_registry(present))
+    assert result["early_keys"] == [] and result["late_keys"] == ["chunk0-deps", "chunk1-apps"]
+    assert result["core_cached"] is True and result["core_tag"] == "ref-abc-corekey"
+
+
+def test_a_ref_does_not_use_the_default_branch_exact_keys():
+    # The unprefixed complete tags exist, but they were written by main.
+    present = {f"{BASE}-early0-linux:k-early", f"{BASE}-chunk1-apps:k-apps", f"{BASE}-core:corekey"}
+    result = cs.plan(BASE, DATA, prefix="ref-abc-", run=fake_registry(present))
+    assert result["early_keys"] == ["early0-linux"]
+    assert result["late_keys"] == ["chunk0-deps", "chunk1-apps"]
+    assert result["core_cached"] is False and result["core_tag"] == "latest"
+
+
 def test_missing_oras_counts_as_not_there():
     def run(cmd, capture_output=True):
         raise FileNotFoundError("oras")
@@ -66,4 +82,53 @@ def test_outputs_are_github_step_outputs(tmp_path, capsys, monkeypatch):
         "late_keys=[]",
         "core_cached=false",
         "core_tag=latest",
+        "final_cached=false",
+        "final_tag=",
+    ]
+
+
+def test_final_cached_tracks_final_key_on_ghcr():
+    data = {**DATA, "final_key": "529ddb0d1111"}
+    present = {f"{BASE}-final:529ddb0d1111"}
+    assert cs.plan(BASE, data, run=fake_registry(present))["final_cached"] is True
+
+    changed = {**DATA, "final_key": "529ddb0d2222"}
+    assert cs.plan(BASE, changed, run=fake_registry(present))["final_cached"] is False
+
+    empty = {**DATA, "final_key": ""}
+    assert cs.plan(BASE, empty, run=fake_registry({f"{BASE}-final:"}))["final_cached"] is False
+
+def test_final_tag_carries_the_cache_scope_prefix():
+    data = {**DATA, "final_key": "529ddb0d1111"}
+    scoped = {f"{BASE}-final:ref-abc-529ddb0d1111"}
+    result = cs.plan(BASE, data, prefix="ref-abc-", run=fake_registry(scoped))
+    assert result["final_cached"] is True
+    assert result["final_tag"] == "ref-abc-529ddb0d1111"
+    # An unscoped archive is never trusted by a scoped ref.
+    unscoped = {f"{BASE}-final:529ddb0d1111"}
+    assert cs.plan(BASE, data, prefix="ref-abc-", run=fake_registry(unscoped))["final_cached"] is False
+    assert cs.plan(BASE, data, run=fake_registry(unscoped))["final_tag"] == "529ddb0d1111"
+
+
+def test_main_passes_the_optional_key_prefix(tmp_path, capsys, monkeypatch):
+    matrix = tmp_path / "matrix.json"
+    matrix.write_text(json.dumps({"core": "a.bst", "core_key": "corekey", "matrix": {}, "cache_keys": {}}))
+    seen = []
+    real_plan = cs.plan
+
+    def plan(base, data, run=subprocess.run, prefix=""):
+        seen.append(prefix)
+        return real_plan(base, data, run, prefix)
+
+    monkeypatch.setattr(cs, "plan", plan)
+    monkeypatch.setattr(cs.subprocess, "run", fake_registry(set()))
+    assert cs.main([BASE, str(matrix), "ref-abc-"]) == 0
+    assert seen == ["ref-abc-"]
+    assert capsys.readouterr().out.splitlines() == [
+        "early_keys=[]",
+        "late_keys=[]",
+        "core_cached=false",
+        "core_tag=latest",
+        "final_cached=false",
+        "final_tag=",
     ]
