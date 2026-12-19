@@ -303,9 +303,18 @@ on:
         value: ${{ jobs.planning.outputs.final_element_keys }}
       core_tag:
         description: >-
-          Tag of the core CAS archive to restore: the exact core key when the
-          plan found it on GHCR and skipped core, otherwise latest.
+          Tag of the core CAS archive to restore: the scoped exact core key
+          when the plan found it on GHCR and skipped core, otherwise latest.
+          The key has this run's cache_tag prefix on a non-default ref.
         value: ${{ jobs.planning.outputs.core_tag }}
+      cache_tag:
+        description: >-
+          Rolling tag of the CAS archives this run writes: "latest" on the
+          default branch, "ref-" and a hash of the ref on any other ref. A
+          run restores its own tag first. A caller's build_final must restore
+          this tag and fall back to "latest". The exact-key tag of a chunk on
+          another ref is this tag, a dash and the chunk's cache key.
+        value: ${{ jobs.planning.outputs.cache_tag }}
 
 env:
   IMAGE_NAME: ${{ inputs.image_name }}
@@ -364,6 +373,8 @@ jobs:
       core_key: ${{ steps.matrix.outputs.core_key }}
       core_cached: ${{ steps.cached.outputs.core_cached }}
       core_tag: ${{ steps.cached.outputs.core_tag }}
+      cache_tag: ${{ steps.cache_scope.outputs.cache_tag }}
+      cache_key_prefix: ${{ steps.cache_scope.outputs.cache_key_prefix }}
       final_target: ${{ steps.matrix.outputs.final_target }}
       overflow_keys: ${{ steps.overflow.outputs.overflow_keys }}
       final_matrix_keys: ${{ steps.overflow.outputs.final_matrix_keys }}
@@ -371,6 +382,29 @@ jobs:
       element_keys: ${{ steps.matrix.outputs.element_keys }}
       final_element_keys: ${{ steps.matrix.outputs.final_element_keys }}
     steps:
+      # Only the default branch moves the cache tags that every other run and
+      # the developer bootstrap (scripts/cas_bootstrap.py) restore. Any other
+      # ref reads those tags and writes under a scope of its own, as
+      # actions/cache does. A run on a branch executes that branch's Justfile
+      # and elements with packages: write, so its CAS is not reviewed content.
+      - name: Select cache scope
+        id: cache_scope
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ -z "$DEFAULT_BRANCH" ]]; then
+            echo "::error title=No default branch::the event payload does not name the default branch; refusing to choose a cache scope"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "cache_tag=latest" >> "$GITHUB_OUTPUT"
+            echo "cache_key_prefix=" >> "$GITHUB_OUTPUT"
+          else
+            scope="ref-$(printf '%s' "$GITHUB_REF" | sha256sum | cut -c1-16)"
+            echo "cache_tag=$scope" >> "$GITHUB_OUTPUT"
+            echo "cache_key_prefix=$scope-" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -569,11 +603,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MATRIX_JSON: ${{ github.workspace }}/matrix.json
+          CACHE_KEY_PREFIX: ${{ steps.cache_scope.outputs.cache_key_prefix }}
         run: |
           set -uo pipefail
           echo "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin > /dev/null 2>&1 || true
           base="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}"
-          if python3 .bst-ci/scripts/cached_stages.py "$base" "$MATRIX_JSON" > "$RUNNER_TEMP/cached.txt"
+          if python3 .bst-ci/scripts/cached_stages.py "$base" "$MATRIX_JSON" "$CACHE_KEY_PREFIX" > "$RUNNER_TEMP/cached.txt"
           then
             cat "$RUNNER_TEMP/cached.txt" >> "$GITHUB_OUTPUT"
             cat "$RUNNER_TEMP/cached.txt" >> "$GITHUB_STEP_SUMMARY"
@@ -628,7 +663,7 @@ jobs:
       timed_out: ${{ steps.build.outputs.timed_out }}
     env:
       TARGETS: ${{ needs.planning.outputs.core_targets }}
-      CORE_TAG: latest
+      CACHE_TAG: ${{ needs.planning.outputs.cache_tag }}
     steps:
       - name: Free disk space
         uses: ublue-os/remove-unwanted-software@v9
@@ -672,12 +707,18 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Restore Core Cache from GHCR
+        id: restore
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          # The exact core key when the plan skipped core; latest otherwise.
-          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:${CORE_TAG}"
+          CORE_REPO="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core"
+          # This ref's own archive when it has one, else the default branch's.
+          CORE_REF="$CORE_REPO:latest"
+          if [[ "$CACHE_TAG" != latest ]] && python3 .bst-ci/scripts/cas_transport.py exists "$CORE_REPO:$CACHE_TAG"; then
+            CORE_REF="$CORE_REPO:$CACHE_TAG"
+          fi
+          echo "core_ref=$CORE_REF" >> "$GITHUB_OUTPUT"
           # cas_transport.py continues the download after the registry cuts
           # the stream, and fails the step if the bytes are not the layer
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
@@ -772,7 +813,7 @@ jobs:
             fi
           done
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:latest"
+          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:${CACHE_TAG}"
           # --remove-files: tar deletes each CAS file once it is in the
           # archive, so the disk never holds the CAS and its archive in full.
           # The job does not read the CAS after this step. Tromso run
@@ -801,9 +842,15 @@ jobs:
           && needs.planning.outputs.core_key != ''
         env:
           CORE_KEY: ${{ needs.planning.outputs.core_key }}
+          CACHE_KEY_PREFIX: ${{ needs.planning.outputs.cache_key_prefix }}
+          RESTORED_CORE_REF: ${{ steps.restore.outputs.core_ref }}
+          PUSH_OUTCOME: ${{ steps.push.outcome }}
         run: |
           base="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core"
-          oras tag "${base}:latest" "$CORE_KEY" \
+          source="${base}:${CACHE_TAG}"
+          # An unchanged core is not pushed again; tag the archive it restored.
+          if [[ "$PUSH_OUTCOME" == skipped ]]; then source="$RESTORED_CORE_REF"; fi
+          oras tag "$source" "${CACHE_KEY_PREFIX}${CORE_KEY}" \
             || echo "::warning::could not tag core with its key; the next run builds core again"
 
       - name: Save BuildStream sources after checkpoint
@@ -842,6 +889,7 @@ jobs:
         job: ${{ fromJson(needs.planning.outputs.overflow_keys) }}
     env:
       TARGETS: ${{ needs.planning.outputs.core_targets }}
+      CACHE_TAG: ${{ needs.planning.outputs.cache_tag }}
     name: Build ${{ matrix.job }}
     steps:
       - name: Free disk space
@@ -886,7 +934,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
-          CORE_REF="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:latest"
+          CORE_REPO="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core"
+          # This ref's own archive when it has one, else the default branch's.
+          CORE_REF="$CORE_REPO:latest"
+          if [[ "$CACHE_TAG" != latest ]] && python3 .bst-ci/scripts/cas_transport.py exists "$CORE_REPO:$CACHE_TAG"; then
+            CORE_REF="$CORE_REPO:$CACHE_TAG"
+          fi
           python3 .bst-ci/scripts/cas_transport.py restore "$CORE_REF" "$HOME/.cache/buildstream"
           # The archive below leaves out what core already has.
           python3 .bst-ci/scripts/cas_transport.py snapshot "$HOME/.cache/buildstream" "$RUNNER_TEMP/core-objects.list"
@@ -1032,6 +1085,8 @@ jobs:
       TARGETS: ${{ fromJson(needs.planning.outputs.matrix_data)[matrix.chunk] }}
       CHUNK_CACHE_KEY: ${{ fromJson(needs.planning.outputs.cache_keys)[matrix.chunk] }}
       CHUNK_STAGE: late
+      CACHE_TAG: ${{ needs.planning.outputs.cache_tag }}
+      CACHE_KEY_PREFIX: ${{ needs.planning.outputs.cache_key_prefix }}
       CORE_TAG: ${{ needs.planning.outputs.core_tag || 'latest' }}
       EARLY_NEEDED: ${{ join(fromJson(needs.planning.outputs.early_needs)[matrix.chunk], ' ') }}
       OVERFLOW_NEEDED: ${{ needs.build_core_overflow.result == 'success' && join(fromJson(needs.planning.outputs.overflow_keys), ' ') || '' }}
@@ -1053,7 +1108,7 @@ jobs:
         if: env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CHUNK_CACHE_KEY}"
+          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}"
           if oras manifest fetch "$CHUNK_REF" > /dev/null 2>&1; then
             echo "cache_hit=true" >> "$GITHUB_OUTPUT"
           else
@@ -1106,8 +1161,22 @@ jobs:
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          # The exact core key when the plan skipped core; latest otherwise.
-          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:${CORE_TAG}"
+          CORE_REPO="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core"
+          if [[ "$CACHE_TAG" == latest ]]; then
+            # The default branch: the exact core key when the plan skipped
+            # core, otherwise latest.
+            CORE_REF="$CORE_REPO:${CORE_TAG:-latest}"
+          elif [[ "$CORE_TAG" != latest ]]; then
+            # This ref's own complete core archive.
+            CORE_REF="$CORE_REPO:$CORE_TAG"
+          else
+            # This ref's rolling archive when it has one, else the default
+            # branch's.
+            CORE_REF="$CORE_REPO:latest"
+            if python3 .bst-ci/scripts/cas_transport.py exists "$CORE_REPO:$CACHE_TAG"; then
+              CORE_REF="$CORE_REPO:$CACHE_TAG"
+            fi
+          fi
           # cas_transport.py continues the download after the registry cuts
           # the stream, and fails the step if the bytes are not the layer
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
@@ -1145,11 +1214,15 @@ jobs:
             base="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${chunk}"
             # The exact key exists only if the early chunk finished; otherwise
             # its salvage push, and whatever is missing is built here.
-            if [ -n "$key" ] && oras manifest fetch "${base}:${key}" > /dev/null 2>&1; then
-              python3 .bst-ci/scripts/cas_transport.py restore "${base}:${key}" "$HOME/.cache/buildstream"
+            if [ -n "$key" ] && oras manifest fetch "${base}:${CACHE_KEY_PREFIX}${key}" > /dev/null 2>&1; then
+              python3 .bst-ci/scripts/cas_transport.py restore "${base}:${CACHE_KEY_PREFIX}${key}" "$HOME/.cache/buildstream"
             else
               echo "::warning::${chunk} has no complete archive; this chunk builds what it needs of it"
-              python3 .bst-ci/scripts/cas_transport.py restore "${base}:latest" "$HOME/.cache/buildstream"
+              rolling="${base}:latest"
+              if [[ "$CACHE_TAG" != latest ]] && python3 .bst-ci/scripts/cas_transport.py exists "${base}:${CACHE_TAG}"; then
+                rolling="${base}:${CACHE_TAG}"
+              fi
+              python3 .bst-ci/scripts/cas_transport.py restore "$rolling" "$HOME/.cache/buildstream"
             fi
           done
 
@@ -1162,7 +1235,12 @@ jobs:
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
           set -euo pipefail
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          LATEST_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:latest"
+          CHUNK_REPO="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}"
+          # This ref's own archive when it has one, else the default branch's.
+          LATEST_REF="$CHUNK_REPO:latest"
+          if [[ "$CACHE_TAG" != latest ]] && python3 .bst-ci/scripts/cas_transport.py exists "$CHUNK_REPO:$CACHE_TAG"; then
+            LATEST_REF="$CHUNK_REPO:$CACHE_TAG"
+          fi
           # cas_transport.py continues the download after the registry cuts
           # the stream, and fails the step if the bytes are not the layer
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
@@ -1264,8 +1342,8 @@ jobs:
             fi
           done
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          LATEST_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:latest"
-          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CHUNK_CACHE_KEY}"
+          LATEST_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CACHE_TAG}"
+          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}"
           # The archive is a cache too, so the same no-fail policy as
           # push_cache() below applies. A full disk here failed
           # chunk4-lvm2-stage1 and skipped the caller's build_final (#106).
@@ -1362,6 +1440,8 @@ jobs:
       TARGETS: ${{ fromJson(needs.planning.outputs.matrix_data)[matrix.chunk] }}
       CHUNK_CACHE_KEY: ${{ fromJson(needs.planning.outputs.cache_keys)[matrix.chunk] }}
       CHUNK_STAGE: early
+      CACHE_TAG: ${{ needs.planning.outputs.cache_tag }}
+      CACHE_KEY_PREFIX: ${{ needs.planning.outputs.cache_key_prefix }}
       CORE_TAG: ${{ needs.planning.outputs.core_tag || 'latest' }}
       EARLY_NEEDED: ''
       OVERFLOW_NEEDED: ''
@@ -1383,7 +1463,7 @@ jobs:
         if: env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CHUNK_CACHE_KEY}"
+          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}"
           if oras manifest fetch "$CHUNK_REF" > /dev/null 2>&1; then
             echo "cache_hit=true" >> "$GITHUB_OUTPUT"
           else
@@ -1436,8 +1516,22 @@ jobs:
           set -euo pipefail
           mkdir -p ~/.cache/buildstream
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          # The exact core key when the plan skipped core; latest otherwise.
-          CORE_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core:${CORE_TAG}"
+          CORE_REPO="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-core"
+          if [[ "$CACHE_TAG" == latest ]]; then
+            # The default branch: the exact core key when the plan skipped
+            # core, otherwise latest.
+            CORE_REF="$CORE_REPO:${CORE_TAG:-latest}"
+          elif [[ "$CORE_TAG" != latest ]]; then
+            # This ref's own complete core archive.
+            CORE_REF="$CORE_REPO:$CORE_TAG"
+          else
+            # This ref's rolling archive when it has one, else the default
+            # branch's.
+            CORE_REF="$CORE_REPO:latest"
+            if python3 .bst-ci/scripts/cas_transport.py exists "$CORE_REPO:$CACHE_TAG"; then
+              CORE_REF="$CORE_REPO:$CACHE_TAG"
+            fi
+          fi
           # cas_transport.py continues the download after the registry cuts
           # the stream, and fails the step if the bytes are not the layer
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
@@ -1475,11 +1569,15 @@ jobs:
             base="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${chunk}"
             # The exact key exists only if the early chunk finished; otherwise
             # its salvage push, and whatever is missing is built here.
-            if [ -n "$key" ] && oras manifest fetch "${base}:${key}" > /dev/null 2>&1; then
-              python3 .bst-ci/scripts/cas_transport.py restore "${base}:${key}" "$HOME/.cache/buildstream"
+            if [ -n "$key" ] && oras manifest fetch "${base}:${CACHE_KEY_PREFIX}${key}" > /dev/null 2>&1; then
+              python3 .bst-ci/scripts/cas_transport.py restore "${base}:${CACHE_KEY_PREFIX}${key}" "$HOME/.cache/buildstream"
             else
               echo "::warning::${chunk} has no complete archive; this chunk builds what it needs of it"
-              python3 .bst-ci/scripts/cas_transport.py restore "${base}:latest" "$HOME/.cache/buildstream"
+              rolling="${base}:latest"
+              if [[ "$CACHE_TAG" != latest ]] && python3 .bst-ci/scripts/cas_transport.py exists "${base}:${CACHE_TAG}"; then
+                rolling="${base}:${CACHE_TAG}"
+              fi
+              python3 .bst-ci/scripts/cas_transport.py restore "$rolling" "$HOME/.cache/buildstream"
             fi
           done
 
@@ -1492,7 +1590,12 @@ jobs:
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
           set -euo pipefail
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          LATEST_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:latest"
+          CHUNK_REPO="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}"
+          # This ref's own archive when it has one, else the default branch's.
+          LATEST_REF="$CHUNK_REPO:latest"
+          if [[ "$CACHE_TAG" != latest ]] && python3 .bst-ci/scripts/cas_transport.py exists "$CHUNK_REPO:$CACHE_TAG"; then
+            LATEST_REF="$CHUNK_REPO:$CACHE_TAG"
+          fi
           # cas_transport.py continues the download after the registry cuts
           # the stream, and fails the step if the bytes are not the layer
           # digest. `oras blob fetch` did neither (stream error PROTOCOL_ERROR).
@@ -1594,8 +1697,8 @@ jobs:
             fi
           done
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          LATEST_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:latest"
-          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CHUNK_CACHE_KEY}"
+          LATEST_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CACHE_TAG}"
+          CHUNK_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}${ARCH_SUFFIX}-${{ matrix.chunk }}:${CACHE_KEY_PREFIX}${CHUNK_CACHE_KEY}"
           # The archive is a cache too, so the same no-fail policy as
           # push_cache() below applies. A full disk here failed
           # chunk4-lvm2-stage1 and skipped the caller's build_final (#106).

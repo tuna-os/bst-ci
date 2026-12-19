@@ -160,10 +160,39 @@ and core restored for 11 minutes to build nothing. `build_final` waited for
 all of them.
 
 Core gets a key like a chunk does (`core_key`, from its elements' keys).
-After a complete core build, the build job tags the archive with that key and with
-`latest`. When the plan skips core, the chunks restore core by its key, and
-the `core_tag` output names it for the caller's final job. A lookup that
-fails counts as "not there", so the stage runs.
+After a complete core build, the build job tags the archive with that key.
+It also moves the tag that other runs restore. That tag is `latest` on the
+default branch, and the ref scope on another ref. When the plan skips core,
+the chunks restore core by its key, and the `core_tag` output names it for
+the caller's final job. A lookup that fails counts as "not there", so the
+stage runs.
+
+### Keep other refs out of the default branch's cache tags
+
+Only a run on the repository's default branch writes the `latest` and
+unprefixed exact-key tags. These are the tags that the other runs and
+`scripts/cas_bootstrap.py` restore.
+
+A run on another ref writes under a scope that comes from the ref. The scope
+is `ref-` and the first 16 hex digits of
+the SHA-256 of the full ref. The tag for other runs to restore is `ref-HASH`,
+and the exact-key tag is `ref-HASH-KEY`. A run on a branch executes that
+branch's Justfile and elements with `packages: write`. No reviewer approved
+that content, so it must not replace the cache of the default branch.
+
+A run restores its own scope first. When that scope has no archive, the run
+restores the default branch's tag. A new branch therefore starts from the
+default branch's cache and keeps its own checkpoints. The `cache_tag` output gives the tag that the run writes for other runs
+to restore. The `core_tag` output gives the core archive to restore. On
+another ref, `core_tag` has the scope prefix when the plan finds a complete
+core archive for that ref.
+
+A caller's final job must restore the same scope before it falls back to the
+default branch's tags. Pass `needs.multirunner.outputs.cache_tag` to it. For
+core, restore `CACHE_TAG`, then `latest`. For each chunk, restore
+`CACHE_TAG-CACHE_KEY`, then `CACHE_TAG`, then `CACHE_KEY`, then `latest`.
+On the default branch, `CACHE_TAG` is `latest`, so these are the tags that
+the caller uses today.
 
 ### Split CAS archives into shards
 

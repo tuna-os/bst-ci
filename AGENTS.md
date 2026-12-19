@@ -126,6 +126,17 @@ left truncated objects, each archive carried them on, and a short libLLVM
 killed clang with SIGBUS (brussels run 45560680452). BuildStream trusts the
 name, so nothing else finds such an object.
 
+Only the default branch writes the rolling `latest` tag and the unprefixed
+exact-key tags (`cache_tag`/`cache_key_prefix` from the planning job's
+`Select cache scope` step). Any other ref writes `ref-<sha256(ref)[:16]>` and
+`ref-<hash>-<key>`, and restores its own scope before it falls back to
+`latest`. Keep every cache reader and writer on that scope, including
+`cached_stages.py`, the early-chunk restores and the core key tag.
+`tests/pytest/test_cache_scope.py` checks this contract. The caller's
+`build_final` must read the `cache_tag` output and restore the scope before
+the default branch's tags; that change belongs in the caller's PR that moves
+its pin.
+
 `scripts/element_cache.py` is the per-element cache (`element_cache`,
 #187): one GHCR tag per artifact key at `bst-cache-<image><arch>`, pushed by a
 background `watch` in every build job and pulled by a caller's final job. It
