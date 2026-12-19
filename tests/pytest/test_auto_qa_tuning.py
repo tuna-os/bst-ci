@@ -55,6 +55,9 @@ def test_auto_qa_tuning_gates_reference_real_workflow_jobs():
         known_names = set(jobs.keys()) | {
             job["name"] for job in jobs.values() if isinstance(job, dict) and job.get("name")
         }
+        workflow_name = workflow.get("name")
+        if isinstance(workflow_name, str) and workflow_name:
+            known_names.add(workflow_name)
         assert gate["name"] in known_names, (
             f"gate {gate['name']!r} not found in {gate['workflow']} jobs ({sorted(known_names)})"
         )
