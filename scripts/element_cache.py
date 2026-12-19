@@ -45,6 +45,11 @@ Usage:
                           [--missing FILE] [--parallel N]
     element_cache.py keys <name=key ...>      (writes keys, one per line)
     element_cache.py public-objects <cache_dir> <public_refs_file> <out_list>
+    element_cache.py public-refs <cache_dir> <show_file> <out_refs>
+
+`public-refs` turns `bst artifact show --format '%{state} %{full-name}
+%{full-key}'` output into the refs file `public-objects` reads: every local
+ref whose key a remote has (state `available`).
 
 `public-objects` writes the CAS objects that only publicly cached artifacts
 need, in the `cas_transport.py archive --base-list` format, so the archive
@@ -633,6 +638,25 @@ def public_objects(cache_dir, refs_file, out_list):
     return len(keep), total
 
 
+def public_refs(cache_dir, show_file, out_refs):
+    """Write the local ref paths whose key a remote has; return their count.
+
+    `show_file` holds `<state> <element> <key>` lines. Only state `available`
+    (a remote has it, the local cache does not answer) counts. Matching on
+    the key alone avoids guessing how BuildStream spells the element in the
+    ref path.
+    """
+    keys = set()
+    for line in Path(show_file).read_text().splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0] == "available" and KEY.fullmatch(parts[-1]):
+            keys.add(parts[-1])
+    refs = local_refs(cache_dir)
+    found = sorted(path for key in keys for path in refs.get(key, []))
+    Path(out_refs).write_text("".join(f"{path}\n" for path in found))
+    return len(found)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -664,6 +688,10 @@ def main(argv=None):
     for name in ("cache_dir", "public_refs_file", "out_list"):
         p.add_argument(name)
 
+    p = sub.add_parser("public-refs")
+    for name in ("cache_dir", "show_file", "out_refs"):
+        p.add_argument(name)
+
     p = sub.add_parser("keys")
     p.add_argument("pairs", nargs="*")
 
@@ -678,6 +706,14 @@ def main(argv=None):
             if KEY.fullmatch(key):
                 out.write(key + "\n")
         sys.stdout.write(out.getvalue())
+        return 0
+    if args.command == "public-refs":
+        try:
+            count = public_refs(args.cache_dir, args.show_file, args.out_refs)
+        except OSError as error:
+            print(f"::error::public-refs: {error}", file=sys.stderr)
+            return 1
+        print(f"public-refs: {count} local artifacts are cached publicly")
         return 0
     if args.command == "public-objects":
         try:

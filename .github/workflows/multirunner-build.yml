@@ -137,6 +137,15 @@ on:
         required: false
         type: boolean
         default: false
+      prune_public_cached:
+        description: >-
+          Leave artifacts that a public remote in buildstream-ci.conf already
+          has out of the core and chunk CAS archives (bst-ci#152 step 2), so
+          build_final pulls them from the public caches instead of restoring
+          them. Experimental; see runbooks/prune-public-cached.md.
+        required: false
+        type: boolean
+        default: false
       delta_chunk_archives:
         description: >-
           Archive each chunk's CAS without the objects it restored from the
@@ -310,6 +319,7 @@ env:
   SOFT_CHUNK_BUDGET: ${{ inputs.soft_chunk_budget }}
   CHUNK_BUDGET_MINUTES: ${{ inputs.chunk_budget_minutes }}
   DELTA_CHUNK_ARCHIVES: ${{ inputs.delta_chunk_archives }}
+  PRUNE_PUBLIC_CACHED: ${{ inputs.prune_public_cached }}
   CAS_SHARDS: ${{ inputs.cas_shards }}
   CORE_OVERFLOW_JOBS: ${{ inputs.core_overflow_jobs }}
   # Names this run's core_overflow archives. They get no :latest tag: the next
@@ -735,6 +745,10 @@ jobs:
           cat "$RUNNER_TEMP/element-cache.log"
           tail -n 1 "$RUNNER_TEMP/element-cache.log" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: List publicly cached artifacts
+        if: always() && env.PRUNE_PUBLIC_CACHED == 'true' && steps.build.outputs.cas_unchanged != 'true'
+        run: bash .bst-ci/scripts/public_list.sh
+
       - name: Archive and Push Core CAS
         id: push
         if: always() && steps.build.outputs.cas_unchanged != 'true'
@@ -762,9 +776,13 @@ jobs:
           # The job does not read the CAS after this step. Tromso run
           # 47653218908 built core for 5 hours and then filled the disk here.
           df -h --output=avail "${{ github.workspace }}"
+          base_list=()
+          if [ -f "$RUNNER_TEMP/public-objects.list" ]; then
+            base_list=(--base-list "$RUNNER_TEMP/public-objects.list")
+          fi
           python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
             "$HOME/.cache/buildstream" "${{ github.workspace }}" cas-core.tar.zst --remove-files \
-            --shards "$CAS_SHARDS"
+            --shards "$CAS_SHARDS" "${base_list[@]}"
           shopt -s nullglob
           files=(cas-core.tar.zst cas-core.tar.zst.part*)
           ls -l "${files[@]}"
@@ -1221,6 +1239,10 @@ jobs:
           cat "$RUNNER_TEMP/element-cache.log"
           tail -n 1 "$RUNNER_TEMP/element-cache.log" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: List publicly cached artifacts
+        if: always() && env.PRUNE_PUBLIC_CACHED == 'true' && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true'
+        run: bash .bst-ci/scripts/public_list.sh
+
       - name: Push Chunk CAS to GHCR
         if: always() && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash; timed_out is only ever "true"
@@ -1258,6 +1280,11 @@ jobs:
           base_list=()
           if [ "$DELTA_CHUNK_ARCHIVES" = "true" ] && [ -f "$RUNNER_TEMP/core-objects.list" ]; then
             base_list=(--base-list "$RUNNER_TEMP/core-objects.list")
+          fi
+          if [ -f "$RUNNER_TEMP/public-objects.list" ]; then
+            # --base-list takes one file: leave out core's objects and the public ones.
+            cat "$RUNNER_TEMP/public-objects.list" "${base_list[@]:1}" > "$RUNNER_TEMP/archive-base.list"
+            base_list=(--base-list "$RUNNER_TEMP/archive-base.list")
           fi
           if ! python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
             "$HOME/.cache/buildstream" "${{ github.workspace }}" "cas-${{ matrix.chunk }}.tar.zst" \
@@ -1542,6 +1569,10 @@ jobs:
           cat "$RUNNER_TEMP/element-cache.log"
           tail -n 1 "$RUNNER_TEMP/element-cache.log" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: List publicly cached artifacts
+        if: always() && env.PRUNE_PUBLIC_CACHED == 'true' && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true'
+        run: bash .bst-ci/scripts/public_list.sh
+
       - name: Push Chunk CAS to GHCR
         if: always() && steps.cache_check.outputs.cache_hit != 'true' && steps.build.outputs.skipped != 'true' && env.CHUNK_CACHE_KEY != '' && env.CHUNK_CACHE_KEY != 'null'
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash; timed_out is only ever "true"
@@ -1579,6 +1610,11 @@ jobs:
           base_list=()
           if [ "$DELTA_CHUNK_ARCHIVES" = "true" ] && [ -f "$RUNNER_TEMP/core-objects.list" ]; then
             base_list=(--base-list "$RUNNER_TEMP/core-objects.list")
+          fi
+          if [ -f "$RUNNER_TEMP/public-objects.list" ]; then
+            # --base-list takes one file: leave out core's objects and the public ones.
+            cat "$RUNNER_TEMP/public-objects.list" "${base_list[@]:1}" > "$RUNNER_TEMP/archive-base.list"
+            base_list=(--base-list "$RUNNER_TEMP/archive-base.list")
           fi
           if ! python3 .bst-ci/scripts/cas_transport.py archive "$BST2_IMAGE" \
             "$HOME/.cache/buildstream" "${{ github.workspace }}" "cas-${{ matrix.chunk }}.tar.zst" \
