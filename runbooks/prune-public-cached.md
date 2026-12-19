@@ -76,9 +76,11 @@ Post both tables on #152. Default-on is decided from those numbers.
 ## Status
 
 - The wiring is merged and opt-in (#206); the input defaults to false.
-- The canary exercises it in pass2 (`prune_public_cached: true`). The canary
-  has no remote caches, so the public list is empty and the archives are
-  unchanged; pass3 restores from pass2's archives to confirm they are sound.
+- The canary now runs the prune (`prune_public_cached: true`) in passes 1 to 3,
+  so the list and `--base-list` archive steps execute whenever the salt
+  changes. The canary has no remote caches, so the public list is empty and
+  the archives stay whole; passes 2 and 3 restore from those archives to
+  confirm the pruned archive path is sound.
 - Still to do: a draft PR in tuna-os/ohio that pins this bst-ci ref with
   `prune_public_cached: true`; its `run_metrics.py` phase timings compared
   with baseline run 49053576648; then the decisions on default-on and on the

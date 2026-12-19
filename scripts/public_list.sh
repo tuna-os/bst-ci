@@ -29,5 +29,7 @@ podman run --rm --privileged --device /dev/fuse \
     artifact show --deps all --format '%{state} %{full-name} %{full-key}' \
     $TARGETS ${EXTRA_CORE_TARGETS:-} > "$tmp/public-show.txt"
 python3 .bst-ci/scripts/element_cache.py public-refs "$cache" "$tmp/public-show.txt" "$tmp/public-refs.txt"
+refs_count=$(wc -l < "$tmp/public-refs.txt" | tr -d ' ')
+echo "public refs: $refs_count" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 python3 .bst-ci/scripts/element_cache.py public-objects "$cache" "$tmp/public-refs.txt" "$tmp/public-objects.list" \
   | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
