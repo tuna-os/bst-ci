@@ -12,7 +12,7 @@ name: Follow upstream junctions (reusable)
 # scripts/follow_junctions.py copies the junctions' `ref:` and `track:` and
 # mirrors the named patch queues. The caller's junction options and
 # overrides are left alone. So are its own patches in those queues, if their
-# names match `keep` (numbered 0100 and up by default). The result goes to
+# names match `keep` (numbered 0100 to 0199 by default). The result goes to
 # one pull request on `pr_branch`, updated in place on later runs.
 #
 # Caller example:

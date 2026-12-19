@@ -258,6 +258,102 @@ class TestGetBuildPlan:
         assert get_build_plan("target/image.bst", arch="") == []
 
 
+class TestPlanSummary:
+    """plan-summary.md counts (bst-ci#89, item 1)."""
+
+    def test_counts_from_legacy_plan(self):
+        raw = (
+            "core/glibc.bst||wait||key1\n"
+            "core/systemd.bst||cached||key2\n"
+            "leaf/a.bst||wait||key3\n"
+        )
+        assert ci_build_matrix.plan_counts(raw) == (3, 1)
+
+    def test_counts_from_framed_show(self):
+        raw = (
+            "@@BSTCI@@core/glibc.bst||cached||key1||[]||[]@@END@@\n"
+            "@@BSTCI@@leaf/a.bst||wait||key2||- core/glibc.bst||[]@@END@@\n"
+        )
+        assert ci_build_matrix.plan_counts(raw) == (2, 1)
+
+    def test_counts_ignore_blank_and_malformed_lines(self):
+        raw = "\ncore/glibc.bst||wait||key1\nnot-a-record\n"
+        assert ci_build_matrix.plan_counts(raw) == (1, 0)
+
+    def test_summary_markdown_lists_plan_counts(self):
+        raw = (
+            "core/glibc.bst||wait||key1\n"
+            "core/systemd.bst||cached||key2\n"
+            "leaf/a.bst||wait||key3\n"
+        )
+        text = ci_build_matrix.plan_summary_markdown(
+            raw, planned=2, remote_cached=1, core=1, chunks=[1], cache_keys=2
+        )
+        assert "### Build plan" in text
+        assert "| Total in `bst show` | 3 |" in text
+        assert "| Cached locally | 1 |" in text
+        assert "| On a remote cache | 1 |" in text
+        assert "| Planned (uncached) | 2 |" in text
+        assert "| Core | 1 |" in text
+        assert "| Chunks | 1 |" in text
+        assert "| Cache keys computed | 2 |" in text
+        assert "Chunk sizes: 1" in text
+
+    def test_summary_markdown_handles_no_chunks(self):
+        text = ci_build_matrix.plan_summary_markdown(
+            "", planned=0, remote_cached=0, core=0, chunks=[], cache_keys=0
+        )
+        assert "| Chunks | 0 |" in text
+        assert "Chunk sizes: none" in text
+
+    def test_write_plan_summary_writes_file(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        ci_build_matrix.write_plan_summary("hello\n")
+        assert (tmp_path / "plan-summary.md").read_text() == "hello\n"
+
+    def test_main_writes_plan_summary(self, tmp_path, monkeypatch, capsys):
+        (tmp_path / "build-plan.txt").write_text(
+            "core/glibc.bst||wait||key1\n"
+            "core/systemd.bst||cached||key2\n"
+            "leaf/a.bst||wait||key3\n"
+            "leaf/b.bst||wait||key4\n"
+            "leaf/c.bst||wait||key5\n"
+            "target.bst||wait||key6\n"
+        )
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            ci_build_matrix.sys, "argv", ["ci-build-matrix.py", "target.bst", "3", "2"]
+        )
+
+        ci_build_matrix.main()
+
+        capsys.readouterr()
+        summary = (tmp_path / "plan-summary.md").read_text()
+        # systemd is cached, so 5 of the 6 elements are planned; the
+        # target is built by build_final, so 2 leaves fill 2 chunks.
+        assert "| Total in `bst show` | 6 |" in summary
+        assert "| Cached locally | 1 |" in summary
+        assert "| Planned (uncached) | 5 |" in summary
+        assert "| Core | 2 |" in summary
+        assert "| Chunks | 2 |" in summary
+
+    def test_main_writes_summary_when_nothing_to_build(self, tmp_path, monkeypatch, capsys):
+        (tmp_path / "build-plan.txt").write_text("target.bst||cached||key1\n")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            ci_build_matrix.sys, "argv", ["ci-build-matrix.py", "target.bst", "5", "2"]
+        )
+
+        ci_build_matrix.main()
+
+        capsys.readouterr()
+        summary = (tmp_path / "plan-summary.md").read_text()
+        assert "| Total in `bst show` | 1 |" in summary
+        assert "| Cached locally | 1 |" in summary
+        assert "| Planned (uncached) | 0 |" in summary
+        assert "| Chunks | 0 |" in summary
+
+
 class TestMainInProcess:
     """In-process equivalents of test_ci_build_matrix_cli.py's subprocess
     tests. The CLI suite drives main() as a subprocess to test the real
@@ -370,3 +466,62 @@ class TestComputeFinalKey:
             assert exc.code == 1
 
         assert "Usage:" in capsys.readouterr().err
+
+
+class TestStructuredEvents:
+    """JSON event lines on stderr (bst-ci#89, steps 1 and 3)."""
+
+    @staticmethod
+    def _events(err):
+        import json
+
+        return [json.loads(line) for line in err.splitlines() if line.startswith("{")]
+
+    def test_log_event_writes_one_json_line_to_stderr(self, capsys):
+        ci_build_matrix.log_event("x", a=1)
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert self._events(captured.err) == [{"event": "x", "a": 1}]
+
+    def test_main_emits_plan_and_chunk_events(self, tmp_path, monkeypatch, capsys):
+        (tmp_path / "build-plan.txt").write_text(
+            "core/glibc.bst||wait||key1\n"
+            "core/systemd.bst||cached||key2\n"
+            "leaf/a.bst||wait||key3\n"
+            "leaf/b.bst||wait||key4\n"
+            "leaf/c.bst||wait||key5\n"
+            "target.bst||wait||key6\n"
+        )
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            ci_build_matrix.sys, "argv", ["ci-build-matrix.py", "target.bst", "3", "2"]
+        )
+        ci_build_matrix.main()
+        captured = capsys.readouterr()
+        import json
+
+        result = json.loads(captured.out)
+        events = self._events(captured.err)
+        plan = [e for e in events if e["event"] == "build_plan_generated"]
+        assert len(plan) == 1
+        assert plan[0]["total_elements"] == 6
+        assert plan[0]["cached_elements"] == 1
+        assert plan[0]["uncached_elements"] == 5
+        assert plan[0]["num_chunks"] == len(result["matrix"])
+        assert plan[0]["cache_keys_computed"] == len(result["cache_keys"])
+        chunks = {e["chunk_name"]: e for e in events if e["event"] == "chunk_generated"}
+        assert set(chunks) == set(result["matrix"])
+        for name, e in chunks.items():
+            assert e["element_count"] == len(result["matrix"][name].split())
+            assert e["cache_key"] == result["cache_keys"].get(name)
+
+    def test_main_emits_plan_event_when_nothing_to_build(self, tmp_path, monkeypatch, capsys):
+        (tmp_path / "build-plan.txt").write_text("target.bst||cached||key1\n")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(
+            ci_build_matrix.sys, "argv", ["ci-build-matrix.py", "target.bst", "5", "2"]
+        )
+        ci_build_matrix.main()
+        plan = [e for e in self._events(capsys.readouterr().err) if e["event"] == "build_plan_generated"]
+        assert len(plan) == 1
+        assert plan[0]["total_elements"] == 1 and plan[0]["num_chunks"] == 0

@@ -40,7 +40,7 @@ Each CI fix had to go in twice, and it was easy to forget one copy.
 ```yaml
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@main
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@<sha>  # a commit SHA of this repo, not a branch: see "Versioning"
     with:
       image_name: your-image
       bst_target: oci/your-image.bst
@@ -160,10 +160,39 @@ and core restored for 11 minutes to build nothing. `build_final` waited for
 all of them.
 
 Core gets a key like a chunk does (`core_key`, from its elements' keys).
-After a complete core build, the build job tags the archive with that key and with
-`latest`. When the plan skips core, the chunks restore core by its key, and
-the `core_tag` output names it for the caller's final job. A lookup that
-fails counts as "not there", so the stage runs.
+After a complete core build, the build job tags the archive with that key.
+It also moves the tag that other runs restore. That tag is `latest` on the
+default branch, and the ref scope on another ref. When the plan skips core,
+the chunks restore core by its key, and the `core_tag` output names it for
+the caller's final job. A lookup that fails counts as "not there", so the
+stage runs.
+
+### Keep other refs out of the default branch's cache tags
+
+Only a run on the repository's default branch writes the `latest` and
+unprefixed exact-key tags. These are the tags that the other runs and
+`scripts/cas_bootstrap.py` restore.
+
+A run on another ref writes under a scope that comes from the ref. The scope
+is `ref-` and the first 16 hex digits of
+the SHA-256 of the full ref. The tag for other runs to restore is `ref-HASH`,
+and the exact-key tag is `ref-HASH-KEY`. A run on a branch executes that
+branch's Justfile and elements with `packages: write`. No reviewer approved
+that content, so it must not replace the cache of the default branch.
+
+A run restores its own scope first. When that scope has no archive, the run
+restores the default branch's tag. A new branch therefore starts from the
+default branch's cache and keeps its own checkpoints. The `cache_tag` output gives the tag that the run writes for other runs
+to restore. The `core_tag` output gives the core archive to restore. On
+another ref, `core_tag` has the scope prefix when the plan finds a complete
+core archive for that ref.
+
+A caller's final job must restore the same scope before it falls back to the
+default branch's tags. Pass `needs.multirunner.outputs.cache_tag` to it. For
+core, restore `CACHE_TAG`, then `latest`. For each chunk, restore
+`CACHE_TAG-CACHE_KEY`, then `CACHE_TAG`, then `CACHE_KEY`, then `latest`.
+On the default branch, `CACHE_TAG` is `latest`, so these are the tags that
+the caller uses today.
 
 The plan job also outputs `final_key` and `final_cached`. `final_key` is the
 full key of `bst_target`, combined with the keys of any `extra_final_targets`
@@ -278,6 +307,49 @@ goes from 3 h 00 min to 1 h 39 min. Use it with `plan_strategy:
 single_owner`. The caller's final job restores every chunk in `matrix_keys`,
 and the early chunks are in that list.
 
+### Keep each element as its own cache entry
+
+`element_cache` (default `false`) keeps a second cache next to the stage
+archives: one OCI artifact for each element, at
+`ghcr.io/<owner>/<repo>/bst-cache-<image>:<cache key>`
+([#187](https://github.com/tuna-os/bst-ci/issues/187)). Each build job runs
+`scripts/element_cache.py watch` in the background. When an element is in
+the local cache, the script pushes it. Thus a job that stops keeps the
+elements that it completed. The first pass also pushes the job's own targets
+that the restored archives hold.
+
+An entry holds the artifact ref and the CAS objects of the artifact. These
+are the objects that BuildStream needs to use it as a dependency: the files,
+the metadata, the public data and the logs. An entry does not hold the build
+tree or the sources.
+
+The script pushes only the elements in the plan, which are the elements that no remote
+cache has. It does not push a failed build. A registry error gives a warning
+and does not stop the build. Runs for pull requests do not push.
+
+The stage archives do not change. The workflow output `element_keys` lists
+the planned elements as `element=key`. The final job of a caller can pull
+them, and then restore the stage archives only if keys are missing:
+
+```bash
+tr ' ' '\n' <<<"$ELEMENT_KEYS" > plan-keys.txt
+base=$(python3 element_cache.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "")
+python3 element_cache.py pull ~/.cache/buildstream "$base" \
+  --plan-keys plan-keys.txt --missing missing.txt
+[ -s missing.txt ] && restore_the_stage_archives
+```
+
+A stage that GHCR already has runs no job, so its elements do not go into the
+element cache. Also, the final build can make some planned elements itself.
+After the final build, the final job has every planned element. On a run that
+is not for a pull request, it can push the elements that the cache does not
+have yet. The next runs then find them:
+
+```bash
+python3 element_cache.py push ~/.cache/buildstream "$base" \
+  --plan-keys plan-keys.txt --own-keys plan-keys.txt
+```
+
 ### Spread core's leftovers when core runs out of time
 
 `core_overflow_jobs` (default `0`) starts that many `build_core_overflow`
@@ -295,6 +367,14 @@ again. On tromso run 48480773363 the chunks made 251 builds of 131 elements.
 They built 99 of them twice, and three chunks ran out of time. The final job
 then built the 164 missing elements on one runner, for about 4 hours. The jobs use `chunk_budget_minutes`,
 `chunk_timeout_minutes` and `soft_chunk_budget`, as the chunks do.
+
+### Call the workflow more than once in a run
+
+`artifact_suffix` (default empty) goes at the end of the names of the
+`plan-report` and `build-logs` artifacts. Artifact names must be different in
+one run. Thus a workflow that calls `multirunner-build.yml` two or more times
+must set a different suffix for each call. The canary uses `-pass1`, `-pass2`
+and `-pass3`.
 
 ### Stop the run after a chunk fails
 
@@ -515,6 +595,45 @@ jobs:
       run_id: ${{ github.event.workflow_run.id }}
 ```
 
+### Report old cache versions
+
+`cache-retention.yml` is a reusable workflow. It counts the versions of the
+cache packages of a caller and tells which versions are old enough to
+delete ([#188](https://github.com/tuna-os/bst-ci/issues/188)). It does not
+delete. It keeps these versions:
+
+- the versions with the tag `latest`;
+- the versions from the last `grace_days` days (default 7);
+- the `keep_newest` newest versions with a tag (default 3).
+
+It reads only packages with a name that starts with `cache-` or
+`bst-cache-`. It refuses the name of a published image.
+
+```yaml
+jobs:
+  retention:
+    uses: tuna-os/bst-ci/.github/workflows/cache-retention.yml@<sha> # main
+    permissions:
+      contents: read
+      packages: read
+    with:
+      packages: brussels/cache-brussels-core brussels/bst-cache-brussels
+```
+
+`scripts/cache_retention.py --delete` deletes the old versions. It needs a
+token that can delete packages. Use it only after the reports show that the
+rules keep what the builds need.
+
+### Canary for the cache
+
+`canary.yml` runs `multirunner-build.yml` three times on a small
+BuildStream project in `tests/canary`
+([#186](https://github.com/tuna-os/bst-ci/issues/186)). In pass 2, only the
+target can build. Pass 3 changes one element, and only that element and the stack that
+depends on it can build. The elements import `scripts/` and the workflow, so
+a change to the pipeline changes every cache key. See
+[`tests/canary/README.md`](tests/canary/README.md).
+
 ### Chunkify an image
 
 `scripts/chunkify.sh` splits an exported bootc image into component layers
@@ -569,7 +688,8 @@ push build on `testing`. That build put its artifacts in Dakota's cache. Then
   caller's options and overrides do not change.
 - It mirrors the patch queue directories. It copies Dakota's patch files and
   deletes the caller's other files. It keeps the caller's own patches that
-  match `keep`, which by default means numbers 0100 and higher.
+  match `keep`, which by default means numbers 0100 to 0199. Pass more
+  globs in `keep` to keep other names.
 - It copies regular files only. A symbolic link in Dakota's files is an
   error, and the run stops before the pull request.
 
@@ -708,7 +828,7 @@ Consumers do not copy the lint commands into their CI. They call
 ```yaml
 jobs:
   lint-bst:
-    uses: tuna-os/bst-ci/.github/workflows/lint-bst.yml@main
+    uses: tuna-os/bst-ci/.github/workflows/lint-bst.yml@<sha>  # a commit SHA of this repo, not a branch: see "Versioning"
     with:
       elements_roots: elements  # optional; separate more roots with spaces
       strict: false             # optional
@@ -728,7 +848,7 @@ publishes into the BuildStream cache of a developer machine. After that,
 `bst build` rebuilds only the elements whose cache key is different from the
 published key. The script reads the registry. It cannot write to it.
 
-It needs Python 3, `zstd` and `tar`. It does not need `oras` or a login. The
+It needs Python 3 and `zstd`. It does not need `oras` or a login. The
 cache packages of `tromso` and `xfce-linux` are public. The script asks GHCR
 for an anonymous token with the `pull` scope only.
 
@@ -749,6 +869,9 @@ The script gives these guarantees:
 - **Integrity**: the script calculates the SHA-256 of the downloaded file.
   It extracts the archive only when the value equals the layer digest in the
   registry manifest.
+- **Objects**: the script writes a CAS object only when its content matches
+  its name. It drops a damaged object, and BuildStream then pulls or builds
+  that artifact again. The workflow restore uses the same check.
 - **Resume**: a download that stops continues from the last byte with an HTTP
   `Range` request. The registry stops a large download after some minutes,
   and `oras` cannot continue it. Thus the script does not call `oras`.

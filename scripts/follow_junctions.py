@@ -19,8 +19,8 @@ pull request. Given the upstream checkout and the caller's checkout, it:
   overrides alone, since those are deliberate local choices;
 - mirrors each named patch queue directory from upstream: upstream files are
   copied byte for byte, and caller files upstream lacks are removed, except
-  those matching a keep pattern (the caller's own patches, numbered 0100 and
-  up by default, which sort after upstream's).
+  those matching a keep pattern (the caller's own patches, numbered 0100 to
+  0199 by default, which sort after upstream's).
 
 It reads only regular files of the upstream checkout. A symbolic link there
 is an error and nothing is copied from it: the link could name a file of the

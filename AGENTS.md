@@ -17,7 +17,7 @@ Nothing here builds an image. It publishes an interface that other repos call:
 ```yaml
 jobs:
   multirunner:
-    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@main
+    uses: tuna-os/bst-ci/.github/workflows/multirunner-build.yml@<sha>  # a commit SHA, not a branch
     with:
       image_name: your-image
       bst_target: oci/your-image.bst
@@ -104,13 +104,14 @@ exact archive is on GHCR gets none. `matrix_keys` still lists every chunk.
 exclude list, the streamed restore, the workspace-scoped builder stop and the
 push retry policy. `tests/pytest/test_cas_transport.py` covers it offline
 with stub `oras`, `podman` and `zstd`, and with a loopback HTTP registry for
-the blob download. The three restore steps of `multirunner-build.yml` call
-`cas_transport.py restore`; the core and chunk jobs check the script out at
-`job.workflow_sha` into `.bst-ci/`. The chunk job archives with
-`cas_transport.py archive` (and `snapshot` when `delta_chunk_archives` is
-set). The core archive step and both push steps are still inline (#59). Put
-a change to the archive excludes or to the push in the script and in those
-inline steps.
+the blob download. Every CAS step of `multirunner-build.yml`'s build jobs
+calls `cas_transport.py`; the jobs check the script out at
+`job.workflow_sha` into `.bst-ci/`. They call `ref` for the GHCR reference
+(`planning` computes `cache_refs` with it for `cache_check`), `exists`,
+`restore`, `stop-builders`, `archive` (and `snapshot` when
+`delta_chunk_archives` is set) and `push`. Put a change to the reference
+format, the archive excludes or the push in the script only. Call `ref`
+with `--`: on aarch64 `ARCH_SUFFIX` starts with a dash.
 
 The restore does not use `oras blob fetch`. GHCR cuts a multi-gigabyte blob
 download mid-stream ("stream error: stream ID 1; PROTOCOL_ERROR"), `oras`
@@ -119,17 +120,48 @@ cannot continue it, and that failed brussels' nightly from 2026-11-02 to
 the SHA-256 of the stream against the layer digest. Do not go back to a
 download that cannot resume.
 
-The restore does not use `tar` either. `scripts/cas_untar.py` hashes each CAS
-object and drops one that does not match its name. Cut restores before #130
+The restore does not use `tar` either. `cas_transport.untar` hashes each CAS
+object and drops one that does not match its name; `scripts/cas_untar.py` is
+its command line for the workflow restore. Cut restores before #130
 left truncated objects, each archive carried them on, and a short libLLVM
 killed clang with SIGBUS (brussels run 45560680452). BuildStream trusts the
 name, so nothing else finds such an object.
 
+Only the default branch writes the rolling `latest` tag and the unprefixed
+exact-key tags (`cache_tag`/`cache_key_prefix` from the planning job's
+`Select cache scope` step). Any other ref writes `ref-<sha256(ref)[:16]>` and
+`ref-<hash>-<key>`, and restores its own scope before it falls back to
+`latest`. Keep every cache reader and writer on that scope, including
+`cached_stages.py`, the early-chunk restores and the core key tag.
+`tests/pytest/test_cache_scope.py` checks this contract. The caller's
+`build_final` must read the `cache_tag` output and restore the scope before
+the default branch's tags; that change belongs in the caller's PR that moves
+its pin.
+
+`scripts/element_cache.py` is the per-element cache (`element_cache`,
+#187): one GHCR tag per artifact key at `bst-cache-<image><arch>`, pushed by a
+background `watch` in every build job and pulled by a caller's final job. It
+reads BuildStream's artifact protos with its own wire-format reader (no
+protobuf module in the runner's Python). The fields it needs are the ones
+`Artifact.query_cache` checks in BuildStream 2.7; check them again when the
+bst2 image moves to a new BuildStream minor version. It pushes only keys in
+the plan (`plan-keys.txt` from ci-build-matrix.py) and never on
+`pull_request` runs.
+
+`canary.yml` (#186) is the integration test that this repository can run
+itself. Its project is `tests/canary`, but `project.conf`,
+`buildstream-ci.conf` and `Justfile` sit at the repository root because
+`multirunner-build.yml` builds the caller's root project. Do not delete them
+as clutter. `cache-retention.yml` (#188) reports old cache versions and
+deletes nothing.
+
 `scripts/cas_bootstrap.py` is the read-only side for a developer machine: it
 downloads those archives with an anonymous pull token, checks the layer
 digest, and extracts them into a local BuildStream cache. It imports the
-reference format, the media type and the exclude list from
-`cas_transport.py`, so a change to those reaches both. It must never get a
+reference format, the media type, the exclude list and the verified
+extraction (`untar`) from `cas_transport.py`, so a change to those reaches
+both. Consumers fetch exactly `cas_bootstrap.py` and `cas_transport.py`, so
+keep anything the bootstrap needs in those two files. It must never get a
 push path; `tests/pytest/test_cas_bootstrap.py` asserts that. Consumers fetch
 it at a pinned commit with a SHA-256 check (tromso: `just/local-cache.just`),
 so its command line is a public interface like the workflow inputs.
@@ -141,25 +173,21 @@ python3 -m pytest tests/pytest -v    # offline, no BuildStream needed
 ruff check .                         # config in ruff.toml, enforced in CI
 ```
 
-> **`ruff` is enforced in CI as its own job** (`.github/workflows/test.yml`,
-> job `ruff`), alongside separate `yamllint`, `actionlint` and `pytest` jobs —
+> **`ruff` is enforced in CI** (`.github/workflows/test.yml`, job `test`),
+> alongside `yamllint`, `actionlint` and `pytest` in the same job —
 > `test.yml` runs all four, not only pytest. `ruff check .` is clean on `main`.
 
-Two more workflows gate PRs:
+One more workflow gates PRs:
 
 - **`actions-security.yml`**: job `lockfile` runs `gh actions-lock --verify`
   against `.github/workflows/actions.lock`, and job `zizmor` fails on any
   workflow security finding. The lockfile is generated: after adding a
   workflow or changing any `uses:` line, run `gh actions-lock` and commit the
   lockfile in the same PR.
-- **`ste.yml`** (Prose, runs when a PR changes Markdown or `.ste-budget`):
-  Simplified Technical English lint over `README.md`,
-  `CONTRIBUTING.md` and `docs/`, measured against `.ste-budget` (`0`), so any
-  new finding fails. Never raise the budget to pass.
 
 `yamllint` in CI uses a relaxed inline config, so a bare `yamllint` reports
 errors CI does not. [`CONTRIBUTING.md`](CONTRIBUTING.md) has the CI-equivalent
-command and the local commands for both workflows above.
+command and the local commands for the workflow above.
 
 `scripts/lint_bst.py` lints BuildStream element files. `test.yml` runs the
 suite; `multirunner-build.yml` is the reusable workflow itself and is
