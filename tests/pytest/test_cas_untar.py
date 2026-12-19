@@ -73,3 +73,16 @@ def test_replaces_a_read_only_reference_and_refuses_to_leave_the_cache(tmp_path)
     assert (tmp_path / "artifacts/refs/a").read_bytes() == b"new"
     with pytest.raises(tarfile.FilterError):
         cas_untar.extract(stream(("../outside", b"x")), tmp_path / "cache")
+
+
+def test_another_writer_of_the_same_object_does_not_collide(tmp_path):
+    # element_cache.py pulls bundles in parallel, one cas_untar.py process
+    # each, and two bundles can hold the same object (brussels run
+    # 49200474278). Another process's temporary file must not break this one.
+    target = tmp_path / name_of(GOOD)
+    target.parent.mkdir(parents=True)
+    other = Path(f"{target}.part.1")
+    other.write_bytes(b"half written by another process")
+    assert cas_untar.extract(stream((name_of(GOOD), GOOD)), tmp_path) == (1, 0)
+    assert target.read_bytes() == GOOD
+    assert other.exists()

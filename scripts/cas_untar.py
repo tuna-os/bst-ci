@@ -36,7 +36,9 @@ BLOCK = 1024 * 1024
 
 def write_object(source, target, member, digest):
     """Write one object; return False when its content is not `digest`."""
-    temporary = f"{target}.part"
+    # One name per process: element_cache.py pulls several bundles at once,
+    # and two bundles can hold the same object.
+    temporary = f"{target}.part.{os.getpid()}"
     sha = hashlib.sha256()
     try:
         with open(temporary, "wb") as out:
@@ -66,6 +68,8 @@ def extract(stream, cache_dir):
             name = os.path.normpath(member.name)
             if name == "." or excluded(name):
                 continue
+            if os.path.isabs(name) or name == ".." or name.startswith("../"):
+                raise tarfile.OutsideDestinationError(member, cache_dir)
             target = os.path.join(cache_dir, name)
             match = OBJECT.fullmatch(name)
             if not match:
@@ -79,7 +83,12 @@ def extract(stream, cache_dir):
                 tarfile.tar_filter(member, cache_dir)
                 if os.path.lexists(target):
                     os.unlink(target)
-                archive.extract(member, cache_dir, filter="tar")
+                try:
+                    archive.extract(member, cache_dir, filter="tar")
+                except ValueError as error:
+                    # A hard link needs its target in the member list, which
+                    # streaming mode does not keep.
+                    raise tarfile.ExtractError(f"cannot extract {member.name!r}") from error
                 continue
             if not member.isfile():
                 continue
