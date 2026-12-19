@@ -307,6 +307,13 @@ on:
           'false' otherwise. When 'true', build_final can skip the CAS restore
           and bst build and restore the final archive instead.
         value: ${{ jobs.planning.outputs.final_cached }}
+      final_tag:
+        description: >-
+          Tag of the final-artifact archive, cache_key_prefix + final_key
+          (empty when there is no final_key). Restore and push
+          cache-<image><arch>-final:<final_tag>, never the bare final_key, so
+          a non-default ref stays out of the default branch's namespace.
+        value: ${{ jobs.planning.outputs.final_tag }}
       core_targets:
         description: 'Space-separated core element names (informational)'
         value: ${{ jobs.planning.outputs.core_targets }}
@@ -401,6 +408,7 @@ jobs:
       final_target: ${{ steps.matrix.outputs.final_target }}
       final_key: ${{ steps.matrix.outputs.final_key }}
       final_cached: ${{ steps.cached.outputs.final_cached }}
+      final_tag: ${{ steps.cached.outputs.final_tag }}
       overflow_keys: ${{ steps.overflow.outputs.overflow_keys }}
       final_matrix_keys: ${{ steps.overflow.outputs.final_matrix_keys }}
       final_cache_keys: ${{ steps.overflow.outputs.final_cache_keys }}
@@ -651,7 +659,7 @@ jobs:
           else
             # The lookup itself failed: run every stage, as before this step.
             echo "::warning::could not ask GHCR for cached stages; every stage runs"
-            python3 -c 'import json, os; d = json.load(open(os.environ["MATRIX_JSON"])); e = d.get("early", []); print("early_keys=" + json.dumps(e)); print("late_keys=" + json.dumps([c for c in d["matrix"] if c not in e])); print("core_cached=false"); print("core_tag=latest"); print("final_cached=false")' >> "$GITHUB_OUTPUT"
+            python3 -c 'import json, os; d = json.load(open(os.environ["MATRIX_JSON"])); e = d.get("early", []); print("early_keys=" + json.dumps(e)); print("late_keys=" + json.dumps([c for c in d["matrix"] if c not in e])); print("core_cached=false"); print("core_tag=latest"); print("final_cached=false"); print("final_tag=")' >> "$GITHUB_OUTPUT"
           fi
 
       # Report only: compares the round-robin plan with a dependency-aware

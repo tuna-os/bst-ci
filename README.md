@@ -194,10 +194,13 @@ core, restore `CACHE_TAG`, then `latest`. For each chunk, restore
 On the default branch, `CACHE_TAG` is `latest`, so these are the tags that
 the caller uses today.
 
-The plan job also outputs `final_key` and `final_cached`. `final_key` is the
+The plan job also outputs `final_key`, `final_cached` and `final_tag`. `final_key` is the
 full key of `bst_target`, combined with the keys of any `extra_final_targets`
-(such as variant layer elements). When `cache-<image><arch>-final:<final_key>`
-exists on GHCR, `final_cached` is `true`.
+(such as variant layer elements). When `cache-<image><arch>-final:<final_tag>`
+exists on GHCR, `final_cached` is `true`. `final_tag` is `final_key` with the
+cache scope prefix (`cache_key_prefix`), which is empty on the default branch.
+Callers restore and push the final archive under `final_tag`, never the bare
+`final_key`, so a scoped ref cannot write into the default branch's tags.
 
 ### Speed up the caller's final job
 
@@ -205,7 +208,7 @@ Callers own `build_final`, so they adopt these helpers in their own workflow:
 
 1. **Reuse the checked-out final artifact when `final_cached` is `true`.**
    Before you restore core or chunks, run `cas_transport.py restore-final` on
-   `cache-<image><arch>-final:<final_key>`. When it succeeds, skip the CAS
+   `cache-<image><arch>-final:<final_tag>`. When it succeeds, skip the CAS
    restore, the `bst build`, and the cache drop, and go straight to export. If
    the restore fails, give a warning, remove any partial `.build-out*` tree,
    and run the full build. After a full build and checkout, pack and push
@@ -217,10 +220,10 @@ Callers own `build_final`, so they adopt these helpers in their own workflow:
         id: final_cache
         if: needs.multirunner.outputs.final_cached == 'true'
         env:
-          FINAL_KEY: ${{ needs.multirunner.outputs.final_key }}
+          FINAL_TAG: ${{ needs.multirunner.outputs.final_tag }}
         run: |
           REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          FINAL_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}-final:${FINAL_KEY}"
+          FINAL_REF="ghcr.io/${REPO_LOWER}/cache-${IMAGE_NAME}-final:${FINAL_TAG}"
           if python3 .bst-ci/scripts/cas_transport.py restore-final "$FINAL_REF" "$GITHUB_WORKSPACE"; then
             echo "restored=true" >> "$GITHUB_OUTPUT"
           else
@@ -232,7 +235,7 @@ Callers own `build_final`, so they adopt these helpers in their own workflow:
 
 ```bash
 # After checkout on a full build:
-FINAL_REF=$(python3 .bst-ci/scripts/cas_transport.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "" final "$FINAL_KEY")
+FINAL_REF=$(python3 .bst-ci/scripts/cas_transport.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "" final "$FINAL_TAG")
 if python3 .bst-ci/scripts/cas_transport.py archive-final "$GITHUB_WORKSPACE" "$RUNNER_TEMP" \
     final.tar.zst .build-out --bst2-image "$BST2_IMAGE" --shards 8 --reserve-bytes $((2 * 1024 * 1024 * 1024)); then
   shopt -s nullglob

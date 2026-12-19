@@ -14,7 +14,8 @@ Prints GitHub step outputs:
     late_keys=[...]    chunks of build_deps that still need a job
     core_cached=true|false
     core_tag=<key_prefix><core_key>|latest   the core archive chunks restore
-    final_cached=true|false      whether cache-<image><arch>-final:<final_key> exists
+    final_cached=true|false      whether cache-<image><arch>-final:<final_tag> exists
+    final_tag=<key_prefix><final_key>   the tag callers restore and push the final archive under
 
 A job only to find its result on GHCR costs a runner and the queue time
 before it (bst-ci#152): on Ohio run 47922584678 three such chunks waited
@@ -53,6 +54,7 @@ def plan(base, data, run=subprocess.run, prefix=""):
         "core_cached": core_cached,
         "core_tag": f"{prefix}{data['core_key']}" if core_cached else "latest",
         "final_cached": final_cached,
+        "final_tag": f"{prefix}{final_key}" if final_key else "",
     }
 
 
@@ -64,6 +66,7 @@ def outputs(result):
             f"core_cached={'true' if result['core_cached'] else 'false'}",
             f"core_tag={result['core_tag']}",
             f"final_cached={'true' if result['final_cached'] else 'false'}",
+            f"final_tag={result['final_tag']}",
         ]
     )
 
