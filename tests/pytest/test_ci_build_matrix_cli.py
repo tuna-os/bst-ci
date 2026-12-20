@@ -430,3 +430,29 @@ def test_final_keys_empty_when_every_element_has_a_job(tmp_path):
 def test_nothing_to_build_writes_empty_final_keys(tmp_path):
     run_matrix(tmp_path, ["target.bst||cached||key1"], target="target.bst", num_chunks=1, core_split=1)
     assert (tmp_path / "final-keys.txt").read_text() == ""
+
+
+def test_target_not_in_core_when_elements_fit_core_split(tmp_path):
+    data = run_matrix(
+        tmp_path,
+        ["core/a.bst||wait||k1", "oci/image.bst||wait||k2"],
+        target="oci/image.bst",
+        num_chunks=10,
+        core_split=200,
+    )
+    assert data["core"] == "core/a.bst"
+    assert "oci/image.bst" not in " ".join(data["matrix"].values())
+    assert data["final"] == "oci/image.bst"
+
+
+def test_target_not_in_core_when_only_target_uncached(tmp_path):
+    data = run_matrix(
+        tmp_path,
+        ["core/a.bst||cached||k1", "oci/image.bst||wait||k2"],
+        target="oci/image.bst",
+        num_chunks=10,
+        core_split=200,
+    )
+    assert data["core"] == ""
+    assert data["matrix"] == {}
+    assert data["final"] == "oci/image.bst"
