@@ -9,6 +9,7 @@ SCRIPTS = Path(__file__).parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 spec = importlib.util.spec_from_file_location("estimate_build", SCRIPTS / "estimate_build.py")
 eb = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = eb
 spec.loader.exec_module(eb)
 import graph_plan  # noqa: E402
 
