@@ -535,13 +535,12 @@ def main():
     else:
         # Split into core (first N elements, which are foundational deps)
         # and leaves (everything else, parallelised across chunks)
-        core_elements = elements[:core_split]
-        leaf_elements = elements[core_split:]
-
-        # Exclude the final target from chunks — it is built exclusively in
-        # build_final so that the chunk jobs never need to archive a huge CAS
-        # containing the full disk image artifact.
-        leaf_elements_for_chunks = [e for e in leaf_elements if e["name"] != target]
+        # The final target is excluded first: it is built exclusively in
+        # build_final so that neither core nor the chunk jobs need to archive
+        # a huge CAS containing the full disk image artifact.
+        non_target = [e for e in elements if e["name"] != target]
+        core_elements = non_target[:core_split]
+        leaf_elements_for_chunks = non_target[core_split:]
 
         # Split leaves into chunks
         if leaf_elements_for_chunks and num_chunks > 0:
