@@ -6,8 +6,10 @@ and N parallel chunks, and computes a composite cache key for each chunk.
 
 If PLAN_AVAILABILITY names a file of `bst artifact show --deps all` output
 (run with the caller's CI config, so the remote caches count), elements that
-a remote already has are left out too: no job is planned for them, and the
-jobs that need them pull them (bst-ci#152, step 3).
+a remote already has are normally left out: no job is planned for them, and
+the jobs that need them pull them (bst-ci#152, step 3). If this leaves no
+build jobs, all uncached dependencies are scheduled so the final job can
+restore their element or stage caches instead of building them serially.
 
 With PLAN_STRATEGY=single_owner the matrix comes from the dependency-aware
 single-owner plan in graph_plan.py instead of the round-robin split: elements
@@ -331,6 +333,7 @@ def single_owner_split(
     availability_text: str | None = None,
     costs: dict[str, float] | None = None,
     exclude_extra: set[str] | frozenset[str] = frozenset(),
+    peel: bool = True,
 ) -> tuple[list[str], list[list[str]]] | None:
     """Core and chunk element names from graph_plan.plan_graph.
 
@@ -351,7 +354,7 @@ def single_owner_split(
             if status.get(e.name, False):
                 e.state = "cached"
     plan = graph_plan.plan_graph(
-        graph, max(1, num_chunks), exclude={target, *exclude_extra}, cost=costs, peel=True
+        graph, max(1, num_chunks), exclude={target, *exclude_extra}, cost=costs, peel=peel
     )
     if plan.peeled:
         print(f"single_owner: final job builds {' '.join(plan.peeled)}", file=sys.stderr)
@@ -468,6 +471,7 @@ def main():
     raw = read_plan_output(target, arch=arch, plan_file=plan_file, extra_targets=extra_final_targets)
     final_key = compute_final_key(raw, target, extra_final_targets)
     elements = [e for e in elements_from_output(raw) if e["name"] not in extra_set]
+    all_elements = elements
     availability = os.environ.get("PLAN_AVAILABILITY")
     availability_text = None
     remote_cached = 0
@@ -485,9 +489,9 @@ def main():
         else:
             print(f"PLAN_AVAILABILITY file {availability} not found; planning without it", file=sys.stderr)
     print(f"Found {len(elements)} elements to build", file=sys.stderr)
-    write_plan_keys([e for e in elements if e["name"] != target])
 
     if not elements:
+        write_plan_keys([])
         write_plan_keys([], "final-keys.txt")
         # Nothing to build -- emit empty matrix
         result = {
@@ -547,6 +551,38 @@ def main():
             chunks = chunk_list(leaf_elements_for_chunks, min(num_chunks, len(leaf_elements_for_chunks)))
         else:
             chunks = []
+
+    if availability_text and remote_cached and not core_elements and not chunks:
+        fallback_elements = [e for e in all_elements if e["name"] != target]
+        if fallback_elements:
+            fallback_split = None
+            print(
+                "plan_from_remotes left no build jobs; scheduling all uncached "
+                "dependencies as a fallback for the final job",
+                file=sys.stderr,
+            )
+            elements = fallback_elements
+            if os.environ.get("PLAN_STRATEGY", "round_robin") == "single_owner":
+                fallback_split = single_owner_split(
+                    raw,
+                    target,
+                    num_chunks,
+                    costs=load_costs(os.environ.get("PLAN_TIMES")),
+                    exclude_extra=extra_set,
+                    peel=False,
+                )
+                if fallback_split is not None:
+                    core_names, job_names = fallback_split
+                    by_name = {e["name"]: e for e in elements}
+                    core_elements = [by_name[n] for n in core_names if n in by_name]
+                    chunks = [[by_name[n] for n in job if n in by_name] for job in job_names]
+                    chunks = [c for c in chunks if c]
+            if os.environ.get("PLAN_STRATEGY", "round_robin") != "single_owner" or fallback_split is None:
+                core_elements = []
+                chunk_count = max(1, min(num_chunks, len(elements)))
+                chunks = chunk_list(elements, chunk_count)
+
+    write_plan_keys([e for e in elements if e["name"] != target])
 
     # Core targets as a space-separated string
     core_targets = " ".join(e["name"] for e in core_elements)
@@ -636,9 +672,10 @@ def main():
 def write_plan_keys(elements: list[dict], path: str = "plan-keys.txt") -> None:
     """Write `name=key` for every planned element (element_cache, bst-ci#187).
 
-    These are the elements no remote cache has: the ones the per-element
-    GHCR cache keeps, and the ones a final job pulls from it. The caller
-    leaves out the final target, which only the final job builds.
+    These are the elements the per-element GHCR cache keeps and the final job
+    can pull from it. Normally they have no remote artifact; the no-job
+    fallback may include remote-reported elements too. The caller leaves out
+    the final target, which only the final job builds.
     """
     try:
         with open(path, "w") as f:

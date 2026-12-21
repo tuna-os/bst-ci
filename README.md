@@ -128,6 +128,11 @@ they need them. A caller without `buildstream-ci.conf` gets the usual plan.
 The chunk names and cache keys change, so the chunk caches start again one
 time. Set the same input on `estimate-build.yml` to estimate this plan.
 
+If remote pruning leaves no build jobs, the workflow schedules the uncached
+dependency graph as a fallback. Those jobs populate the per-element and stage
+caches that `build_final` restores, rather than leaving it to build the graph
+serially if its remote cache is unavailable.
+
 BuildStream asks the remote caches about one element at a time. On Ohio's
 1,206 elements with three remotes, that takes about 17 minutes. So both
 workflows run `bst` through `scripts/bst_parallel_query.py`, which asks 16 at
@@ -326,9 +331,12 @@ are the objects that BuildStream needs to use it as a dependency: the files,
 the metadata, the public data and the logs. An entry does not hold the build
 tree or the sources.
 
-The script pushes only the elements in the plan, which are the elements that no remote
-cache has. It does not push a failed build. A registry error gives a warning
-and does not stop the build. Runs for pull requests do not push.
+The script pushes only the elements in the plan, which are normally the
+elements that no remote cache has. If remote pruning leaves no build jobs,
+the fallback also schedules all uncached dependencies so the final job can
+restore their element or stage caches. It does not push a failed build. A
+registry error gives a warning and does not stop the build. Runs for pull
+requests do not push.
 
 The stage archives do not change. The workflow output `element_keys` lists
 the planned elements as `element=key`. The final job of a caller can pull
