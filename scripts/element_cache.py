@@ -137,6 +137,8 @@ def fields(buf):
     Fixed-size fields are skipped; none of the messages read here has one
     that matters.
     """
+    if not isinstance(buf, (bytes, bytearray)):
+        raise ValueError("message must be bytes")
     pos = 0
     while pos < len(buf):
         tag, pos = _varint(buf, pos)
@@ -151,8 +153,12 @@ def fields(buf):
             yield number, buf[pos : pos + length]
             pos += length
         elif wire == 1:
+            if pos + 8 > len(buf):
+                raise ValueError("truncated fixed64 field")
             pos += 8
         elif wire == 5:
+            if pos + 4 > len(buf):
+                raise ValueError("truncated fixed32 field")
             pos += 4
         else:
             raise ValueError(f"unsupported wire type {wire}")
