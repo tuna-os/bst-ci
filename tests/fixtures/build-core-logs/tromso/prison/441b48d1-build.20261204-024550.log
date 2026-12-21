@@ -1,0 +1,4 @@
+[00:00:01][00:00:00][441b48d1][        ][sandbox] Running configure
+[00:00:02][00:00:01][441b48d1][        ][sandbox] Running make
+make: *** [Makefile:42: all] Error 2
+FAILED: build command failed with exit status 2
