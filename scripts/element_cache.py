@@ -151,8 +151,12 @@ def fields(buf):
             yield number, buf[pos : pos + length]
             pos += length
         elif wire == 1:
+            if pos + 8 > len(buf):
+                raise ValueError("truncated field")
             pos += 8
         elif wire == 5:
+            if pos + 4 > len(buf):
+                raise ValueError("truncated field")
             pos += 4
         else:
             raise ValueError(f"unsupported wire type {wire}")
