@@ -5,8 +5,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
-import cached_stages as cs  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+
+import scripts.cached_stages as cs
 
 BASE = "ghcr.io/tuna-os/ohio/cache-ohio"
 DATA = {
@@ -37,6 +38,26 @@ def test_nothing_on_ghcr_runs_everything():
     assert result["early_keys"] == ["early0-linux"]
     assert result["late_keys"] == ["chunk0-deps", "chunk1-apps"]
     assert result["core_cached"] is False and result["core_tag"] == "latest"
+
+
+def test_missing_optional_matrix_fields_run_stages_as_late_chunks():
+    data = {"matrix": {"chunk0-deps": "boot.bst"}}
+
+    result = cs.plan(BASE, data, run=fake_registry(set()))
+
+    assert result["early_keys"] == []
+    assert result["late_keys"] == ["chunk0-deps"]
+    assert result["core_cached"] is False
+    assert result["final_cached"] is False
+
+
+def test_empty_matrix_data_produces_an_empty_plan():
+    result = cs.plan(BASE, {}, run=fake_registry(set()))
+
+    assert result["early_keys"] == []
+    assert result["late_keys"] == []
+    assert result["core_cached"] is False
+    assert result["final_cached"] is False
 
 
 def test_a_stage_without_a_key_always_runs():

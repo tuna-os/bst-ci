@@ -39,6 +39,23 @@ pip install ruff
 ruff check .
 ```
 
+### Mutation Test the Planning and Cache Logic
+
+`mutmut` checks whether the focused offline tests catch small changes in the
+planner, alignment report, cache retention policy, and cached-stage selection.
+Install and run it from the repository root:
+
+```bash
+pip install mutmut
+mutmut run
+mutmut results
+```
+
+Review every surviving mutant: strengthen tests for behavior-changing mutants
+and record a reason for each equivalent mutant. The graph balance thresholds
+and retention boundaries should be covered by tests that kill mutations of
+their comparisons and defaults.
+
 ### 2. Lint the Workflows and the YAML
 
 CI uses `actionlint` and `yamllint` to lint the workflows in `.github/workflows/`. Make sure that each YAML file that you change passes these linters on your machine.

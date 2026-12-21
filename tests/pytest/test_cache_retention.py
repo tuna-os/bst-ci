@@ -2,16 +2,15 @@
 
 import datetime
 import email.message
-import importlib.util
 import io
 import json
+import sys
 import urllib.error
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent.parent / "scripts" / "cache_retention.py"
-_spec = importlib.util.spec_from_file_location("cache_retention", SCRIPT)
-cr = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(cr)
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+
+import scripts.cache_retention as cr  # noqa: E402
 
 NOW = datetime.datetime(2026, 12, 14, tzinfo=datetime.UTC)
 
@@ -55,6 +54,29 @@ def test_plan_keeps_latest_grace_newest_and_keep_file():
         7: "in keep file",
     }
     assert reasons(deletable) == {6: "old tag", 8: "untagged"}
+
+
+def test_plan_defaults_keep_seven_days_and_three_newest_tagged_versions():
+    versions = [
+        version(1, 7),
+        version(2, 8),
+        version(3, 20, ["k3"]),
+        version(4, 21, ["k4"]),
+        version(5, 22, ["k5"]),
+        version(6, 23, ["k6"]),
+        version(7, 30, ["latest"]),
+    ]
+
+    kept, deletable = cr.plan(versions, NOW)
+
+    assert reasons(kept) == {
+        1: "within grace",
+        3: "newest tagged",
+        4: "newest tagged",
+        5: "newest tagged",
+        7: "kept tag",
+    }
+    assert reasons(deletable) == {2: "untagged", 6: "old tag"}
 
 
 class FakeGitHub:
@@ -111,6 +133,25 @@ def test_keep_file_takes_name_key_pairs(tmp_path):
         now=NOW,
     )
     assert gh.deleted == [("a/bst-cache-a", 3)]
+
+
+def test_grace_period_includes_the_exact_boundary():
+    boundary = version(1, 7)
+    older = version(2, 8)
+
+    kept, deletable = cr.plan([boundary, older], NOW, grace_days=7, keep_newest=0, keep_tags=())
+
+    assert reasons(kept) == {1: "within grace"}
+    assert reasons(deletable) == {2: "untagged"}
+
+
+def test_keep_tags_uses_the_configured_tags():
+    versions = [version(1, 30, ["stable"]), version(2, 30, ["latest"])]
+
+    kept, deletable = cr.plan(versions, NOW, grace_days=7, keep_newest=0, keep_tags=("stable",))
+
+    assert reasons(kept) == {1: "kept tag"}
+    assert reasons(deletable) == {2: "old tag"}
 
 
 class Response(io.BytesIO):

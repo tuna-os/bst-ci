@@ -4,9 +4,12 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
-import alignment_check as ac  # noqa: E402
-import graph_plan  # noqa: E402
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.append(str(ROOT))
+
+import scripts.alignment_check as ac  # noqa: E402
+import scripts.graph_plan as graph_plan  # noqa: E402
 
 
 def record(name, deps=()):
@@ -51,6 +54,11 @@ def test_misses_are_traced_to_their_causes():
     assert sorted(by["tuna/goa.bst"]["elements"]) == sorted(
         [f"{GBM}core-deps/eds.bst", f"{GBM}core/control-center.bst", f"{GBM}core.bst"]
     )
+    assert by["tuna/goa.bst"]["elements"] == [
+        f"{GBM}core-deps/eds.bst",
+        f"{GBM}core/control-center.bst",
+        f"{GBM}core.bst",
+    ]
     assert by["tuna/goa.bst"]["kind"] == "project element"
     assert by["tuna/goa.bst"]["minutes"] == 10  # eds 5 + control-center 4 + core 1
     # A patched element with no uncached dependency is its own cause.
@@ -68,6 +76,59 @@ def test_aligned_graph_reports_nothing_to_rebuild():
     r = ac.check(elements, graph_plan.read_availability(everything), TIMES)
     assert r["misses"] == 0
     assert "Nothing from freedesktop-sdk or gnome-build-meta is rebuilt" in ac.markdown(r)
+
+
+def test_alignment_minutes_round_to_one_decimal_with_or_without_timings():
+    name = f"{GBM}core-deps/oo7-pam.bst"
+    (element,) = graph_plan.parse_show(record(name))
+
+    estimated = ac.check([element], {}, {name: [100]})
+    unknown = ac.check([element], {}, {})
+
+    assert estimated["minutes"] == 1.7
+    assert estimated["sources"][0]["minutes"] == 1.7
+    assert unknown["minutes"] == 1.0
+    assert unknown["sources"][0]["minutes"] == 1.0
+
+
+def test_missing_element_timing_uses_the_median_known_timing():
+    known = f"{GBM}core-deps/known.bst"
+    unknown = f"{GBM}core-deps/unknown.bst"
+    elements = graph_plan.parse_show("\n".join([record(known), record(unknown)]))
+
+    result = ac.check(elements, {}, {known: [100]})
+    by_source = {row["source"]: row for row in result["sources"]}
+
+    assert by_source[known]["minutes"] == 1.7
+    assert by_source[unknown]["minutes"] == 1.7
+
+
+def test_available_dependency_does_not_hide_a_later_missing_dependency():
+    available = f"{GBM}sdk/gtk.bst"
+    missing = f"{GBM}core-deps/eds.bst"
+    parent = f"{GBM}core.bst"
+    elements = graph_plan.parse_show(
+        "\n".join([record(available), record(missing), record(parent, [available, missing])])
+    )
+
+    result = ac.check(elements, {available: True}, {})
+
+    by_source = {row["source"]: row for row in result["sources"]}
+    assert sorted(by_source[missing]["elements"]) == sorted([missing, parent])
+
+
+def test_project_element_remains_the_cause_of_a_junction_miss():
+    missing = f"{GBM}core-deps/eds.bst"
+    project = "tuna/override.bst"
+    parent = f"{GBM}core.bst"
+    elements = graph_plan.parse_show(
+        "\n".join([record(missing), record(project, [missing]), record(parent, [project])])
+    )
+
+    result = ac.check(elements, {}, {})
+
+    by_source = {row["source"]: row for row in result["sources"]}
+    assert by_source[project]["elements"] == [parent]
 
 
 def test_allow_list_marks_causes_and_fatal_fails_only_on_new_ones(tmp_path, capsys):
