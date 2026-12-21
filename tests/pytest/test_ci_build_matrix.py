@@ -525,3 +525,26 @@ class TestStructuredEvents:
         plan = [e for e in self._events(capsys.readouterr().err) if e["event"] == "build_plan_generated"]
         assert len(plan) == 1
         assert plan[0]["total_elements"] == 1 and plan[0]["num_chunks"] == 0
+
+
+def test_single_owner_fallback_replans_remote_available_dependencies():
+    raw = (
+        "@@BSTCI@@core/glibc.bst||wait||key1||[]||[]@@END@@\n"
+        "@@BSTCI@@leaf/a.bst||wait||key3||\n- core/glibc.bst||[]@@END@@\n"
+        "@@BSTCI@@leaf/b.bst||wait||key4||\n- core/glibc.bst||[]@@END@@\n"
+        "@@BSTCI@@target.bst||wait||key6||\n- leaf/a.bst\n- leaf/b.bst||[]@@END@@\n"
+    )
+    availability = (
+        "available core/glibc.bst\n"
+        "available leaf/a.bst\n"
+        "available leaf/b.bst\n"
+    )
+
+    pruned = ci_build_matrix.single_owner_split(raw, "target.bst", 2, availability)
+    fallback = ci_build_matrix.single_owner_split(raw, "target.bst", 2, peel=False)
+
+    assert pruned == ([], [])
+    assert fallback == (
+        ["core/glibc.bst"],
+        [["leaf/a.bst"], ["leaf/b.bst"]],
+    )

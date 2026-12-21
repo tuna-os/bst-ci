@@ -12,7 +12,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 SCRIPT_PATH = Path(__file__).resolve().parent.parent.parent / "scripts" / "ci-build-matrix.py"
+REPO = SCRIPT_PATH.parent.parent
 
 
 def run_matrix(tmp_path, plan_lines, target, num_chunks, core_split):
@@ -222,6 +225,73 @@ def test_single_owner_counts_remote_artifacts_as_cached(tmp_path):
     )
     assert data["core"] == ""
     assert sorted(data["matrix"].values()) == ["leaf/a.bst", "leaf/b.bst"]
+
+
+def test_remote_only_plan_schedules_parallel_fallback_and_element_keys(tmp_path):
+    (tmp_path / "artifacts.txt").write_text(
+        "available core/glibc.bst\n"
+        "available leaf/a.bst\n"
+        "available leaf/b.bst\n"
+    )
+    data, err = run_matrix_env(
+        tmp_path, FRAMED, "target.bst", 2, 200,
+        {
+            "PLAN_STRATEGY": "single_owner",
+            "PLAN_AVAILABILITY": str(tmp_path / "artifacts.txt"),
+        },
+    )
+
+    assert data["core"] == "core/glibc.bst"
+    assert sorted(data["matrix"].values()) == ["leaf/a.bst", "leaf/b.bst"]
+    assert (tmp_path / "plan-keys.txt").read_text() == (
+        "core/glibc.bst=key1\n"
+        "leaf/a.bst=key3\n"
+        "leaf/b.bst=key4\n"
+    )
+    assert "fallback" in err
+
+
+def test_remote_query_and_final_build_share_config_and_element_keys():
+    multirunner = yaml.load(
+        (REPO / ".github/workflows/multirunner-build.yml").read_text(),
+        Loader=yaml.BaseLoader,
+    )
+    canary = yaml.load((REPO / ".github/workflows/canary.yml").read_text(), Loader=yaml.BaseLoader)
+    canary_final = yaml.load(
+        (REPO / ".github/workflows/canary-final.yml").read_text(),
+        Loader=yaml.BaseLoader,
+    )
+    matrix_step = next(
+        step
+        for step in multirunner["jobs"]["planning"]["steps"]
+        if step.get("name") == "Generate Build Matrix"
+    )
+    assert "--config /src/buildstream-ci.conf" in matrix_step["run"]
+    for job_name, step_name in (
+        ("build_core", "Build Core"),
+        ("build_deps", "Build Chunk"),
+        ("build_early", "Build Chunk"),
+    ):
+        build_step = next(
+            step for step in multirunner["jobs"][job_name]["steps"] if step.get("name") == step_name
+        )
+        assert "--config /src/buildstream-ci.conf" in build_step["env"]["BST_FLAGS"]
+
+    planning_outputs = multirunner["jobs"]["planning"]["outputs"]
+    assert planning_outputs["element_keys"] == "${{ steps.matrix.outputs.element_keys }}"
+    assert multirunner["on"]["workflow_call"]["outputs"]["element_keys"]["value"] == (
+        "${{ jobs.planning.outputs.element_keys }}"
+    )
+    assert canary["jobs"]["final1"]["with"]["element_keys"] == "${{ needs.pass1.outputs.element_keys }}"
+
+    final_job = canary_final["jobs"]["final"]
+    assert final_job["env"]["ELEMENT_KEYS"] == "${{ inputs.element_keys }}"
+    restore_step = next(
+        step for step in final_job["steps"] if step.get("name") == "Restore the pass's caches"
+    )
+    assert "--plan-keys" in restore_step["run"]
+    build_step = next(step for step in final_job["steps"] if step.get("name") == "Build the target")
+    assert "--config /src/buildstream-ci.conf" in build_step["env"]["BST_FLAGS"]
 
 
 def test_single_owner_balances_by_recorded_minutes(tmp_path):

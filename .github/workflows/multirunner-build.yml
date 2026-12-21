@@ -168,8 +168,11 @@ on:
           core and the chunks only to be pulled and archived again (Ohio: 70
           of 1,206 elements had no remote copy, bst-ci#152). The jobs still
           pull what they need. With few elements left, core takes them all
-          and no chunk runs. Needs buildstream-ci.conf in the caller's root;
-          without it the plan is the same as before.
+          and no chunk runs. If remote pruning leaves no build jobs, the
+          workflow schedules all uncached dependencies so build_final can
+          restore their caches rather than build them serially. Needs
+          buildstream-ci.conf in the caller's root; without it the plan is
+          the same as before.
         required: false
         type: boolean
         default: false
@@ -214,8 +217,10 @@ on:
           Also keep each element this run builds as its own OCI artifact,
           ghcr.io/<owner>/<repo>/bst-cache-<image>:<cache key>, pushed as
           soon as it is in the local cache (scripts/element_cache.py,
-          bst-ci#187). Only elements that no remote cache has (the plan's
-          element_keys) are kept. Pull-request runs never push. The stage
+          bst-ci#187). Only planned elements (the plan's element_keys) are
+          kept. These are normally elements that no remote cache has; when
+          remote pruning leaves no build jobs, the fallback also schedules
+          all uncached dependencies. Pull-request runs never push. The stage
           archives do not change; a caller's final job can pull element_keys
           with `element_cache.py pull` and restore the archives only for
           what is missing.
@@ -587,7 +592,7 @@ jobs:
           print(f'final_key={data.get(\"final_key\", \"\")}')
           " >> "$GITHUB_OUTPUT"
 
-          # element_cache: the elements no remote cache has, as element=key.
+          # element_cache: the planned elements, as element=key.
           if [ "$ELEMENT_CACHE" = true ] && [ -f plan-keys.txt ]; then
             echo "element_keys=$(tr '\n' ' ' < plan-keys.txt)" >> "$GITHUB_OUTPUT"
             echo "Element cache keys: $(wc -l < plan-keys.txt)"
