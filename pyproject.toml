@@ -1,0 +1,14 @@
+[tool.mutmut]
+source_paths = [
+    "scripts/graph_plan.py",
+    "scripts/alignment_check.py",
+    "scripts/cache_retention.py",
+    "scripts/cached_stages.py",
+]
+pytest_add_cli_args_test_selection = [
+    "tests/pytest/test_graph_plan.py",
+    "tests/pytest/test_alignment_check.py",
+    "tests/pytest/test_cache_retention.py",
+    "tests/pytest/test_cached_stages.py",
+]
+on_dependency_change = "rerun"

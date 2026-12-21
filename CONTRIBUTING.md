@@ -39,6 +39,48 @@ pip install ruff
 ruff check .
 ```
 
+### Mutation Test the Planning and Cache Logic
+
+`mutmut` checks whether the focused offline tests catch small changes in the
+planner, alignment report, cache retention policy, and cached-stage selection.
+Install and run it from the repository root:
+
+```bash
+pip install mutmut
+mutmut run
+mutmut results
+```
+
+The mutation scope is the decision logic, not CLI argument handling or
+human-readable reports. The `no mutate` pragmas mark those boundaries and the
+GitHub HTTP transport; `GitHub.delete` remains included and is tested with a
+fake opener. The four source files stay explicitly listed in `pyproject.toml`.
+
+All survivors must be classified. The expected equivalent mutations in the
+current scope are:
+
+| Code | Why the survivor is equivalent |
+|---|---|
+| `graph_plan._parse_dep_list` | Empty text and `[]` both yield no entries; non-list lines are ignored. |
+| `graph_plan.compute_waves` | A changed `max(..., default=...)` value only affects the no-wave case, which still creates an empty list. |
+| `graph_plan.plan_graph` | Missing `deps_of` defaults cannot occur for names in `wanted`; the one-job peel guard cannot qualify a closure above 1.25 times total work; a peeled aggregate always leaves its private dependencies in `wanted`; and the room decrement mutant only delays candidates, which are reconsidered with the recomputed remaining budget. The fit-condition variants also select the same job: positive-overlap candidates outrank disjoint ones, otherwise the lightest fitting job is the fallback choice. |
+| `graph_plan.round_robin` | The changed condition only affects empty remainder/zero chunks, where the resulting chunk list is still empty. |
+| `alignment_check.check` | `False`, `None`, and the omitted default have identical falsiness for unavailable elements; a junction dependency in `todo` already has its source because input is in dependency-first stage order. |
+| `alignment_check.read_allow` | Changing the split limit still returns the text before the first `#`. |
+| `cache_retention.tags_of` | The alternate missing-value defaults are normalized by the following `or []` / `or {}`. |
+| `cache_retention.timestamp` | The surviving search-string mutations do not match GitHub's uppercase-`Z` or numeric-offset timestamps. |
+| `GitHub.delete` | `urllib.parse.quote` always leaves `X` unescaped, so changing `safe=""` to `safe="XXXX"` does not change the URL. |
+| `cached_stages.plan` | Missing `final_key` as `None` or `""` is equivalent: both are false and produce an empty `final_tag`. |
+
+The one reported timeout is the mutation that changes `if not take` to
+`if take` in `plan_graph`: when no sink fits the peel budget, the loop makes
+no progress. `test_peel_keeps_an_expensive_sink` reaches that case; this is a
+known non-terminating mutant, not an unexplained behavioral survivor. No
+mutants are left in the no-test category: the earlier untested `GitHub.delete`
+mutations are now exercised by a fake-opener URL test. New boundary tests pin
+the planner's balance/peel thresholds, best-overlap assignment, fallback
+costs, and the retention grace boundary.
+
 ### 2. Lint the Workflows and the YAML
 
 CI uses `actionlint` and `yamllint` to lint the workflows in `.github/workflows/`. Make sure that each YAML file that you change passes these linters on your machine.

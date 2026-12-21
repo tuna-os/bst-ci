@@ -2,16 +2,15 @@
 
 import datetime
 import email.message
-import importlib.util
 import io
 import json
+import sys
 import urllib.error
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent.parent / "scripts" / "cache_retention.py"
-_spec = importlib.util.spec_from_file_location("cache_retention", SCRIPT)
-cr = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(cr)
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+
+import scripts.cache_retention as cr  # noqa: E402
 
 NOW = datetime.datetime(2026, 12, 14, tzinfo=datetime.UTC)
 
@@ -32,6 +31,14 @@ def test_scope_is_cache_packages_only():
     assert not cr.in_scope("brussels")
     assert not cr.in_scope("brussels/brussels")
     assert not cr.in_scope("cache-x/published-image")
+
+
+def test_tags_and_timestamp_handle_incomplete_api_records():
+    created = NOW.isoformat().replace("+00:00", "Z")
+
+    assert cr.tags_of({}) == []
+    assert cr.tags_of({"metadata": {"container": {"tags": None}}}) == []
+    assert cr.timestamp({"created_at": created}) == NOW
 
 
 def test_plan_keeps_latest_grace_newest_and_keep_file():
@@ -55,6 +62,29 @@ def test_plan_keeps_latest_grace_newest_and_keep_file():
         7: "in keep file",
     }
     assert reasons(deletable) == {6: "old tag", 8: "untagged"}
+
+
+def test_plan_defaults_keep_seven_days_and_three_newest_tagged_versions():
+    versions = [
+        version(1, 7),
+        version(2, 8),
+        version(3, 20, ["k3"]),
+        version(4, 21, ["k4"]),
+        version(5, 22, ["k5"]),
+        version(6, 23, ["k6"]),
+        version(7, 30, ["latest"]),
+    ]
+
+    kept, deletable = cr.plan(versions, NOW)
+
+    assert reasons(kept) == {
+        1: "within grace",
+        3: "newest tagged",
+        4: "newest tagged",
+        5: "newest tagged",
+        7: "kept tag",
+    }
+    assert reasons(deletable) == {2: "untagged", 6: "old tag"}
 
 
 class FakeGitHub:
@@ -113,6 +143,25 @@ def test_keep_file_takes_name_key_pairs(tmp_path):
     assert gh.deleted == [("a/bst-cache-a", 3)]
 
 
+def test_grace_period_includes_the_exact_boundary():
+    boundary = version(1, 7)
+    older = version(2, 8)
+
+    kept, deletable = cr.plan([boundary, older], NOW, grace_days=7, keep_newest=0, keep_tags=())
+
+    assert reasons(kept) == {1: "within grace"}
+    assert reasons(deletable) == {2: "untagged"}
+
+
+def test_keep_tags_uses_the_configured_tags():
+    versions = [version(1, 30, ["stable"]), version(2, 30, ["latest"])]
+
+    kept, deletable = cr.plan(versions, NOW, grace_days=7, keep_newest=0, keep_tags=("stable",))
+
+    assert reasons(kept) == {1: "kept tag"}
+    assert reasons(deletable) == {2: "old tag"}
+
+
 class Response(io.BytesIO):
     def __init__(self, body, link=""):
         super().__init__(json.dumps(body).encode())
@@ -154,3 +203,23 @@ def test_github_falls_back_to_a_user_and_treats_404_as_no_package():
     gh = cr.GitHub("t", opener=opener)
     assert gh.versions("someone", "x/cache-x") == []
     assert gh.owner_path("someone") == "users/someone"
+
+
+def test_github_delete_uses_the_encoded_package_and_version_url():
+    urls = []
+    responses = [Response({}), Response({})]
+
+    def opener(request, timeout):
+        urls.append((request.get_method(), request.full_url))
+        return responses.pop(0)
+
+    cr.GitHub("token", opener=opener).delete("tuna-os", "brussels/cache-brussels-core", 42)
+
+    assert urls == [
+        ("GET", "https://api.github.com/orgs/tuna-os"),
+        (
+            "DELETE",
+            "https://api.github.com/orgs/tuna-os/packages/container/"
+            "brussels%2Fcache-brussels-core/versions/42",
+        ),
+    ]

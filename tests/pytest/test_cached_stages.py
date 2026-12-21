@@ -5,8 +5,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
-import cached_stages as cs  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+
+import scripts.cached_stages as cs
 
 BASE = "ghcr.io/tuna-os/ohio/cache-ohio"
 DATA = {
@@ -37,6 +38,26 @@ def test_nothing_on_ghcr_runs_everything():
     assert result["early_keys"] == ["early0-linux"]
     assert result["late_keys"] == ["chunk0-deps", "chunk1-apps"]
     assert result["core_cached"] is False and result["core_tag"] == "latest"
+
+
+def test_missing_optional_matrix_fields_run_stages_as_late_chunks():
+    data = {"matrix": {"chunk0-deps": "boot.bst"}}
+
+    result = cs.plan(BASE, data, run=fake_registry(set()))
+
+    assert result["early_keys"] == []
+    assert result["late_keys"] == ["chunk0-deps"]
+    assert result["core_cached"] is False
+    assert result["final_cached"] is False
+
+
+def test_empty_matrix_data_produces_an_empty_plan():
+    result = cs.plan(BASE, {}, run=fake_registry(set()))
+
+    assert result["early_keys"] == []
+    assert result["late_keys"] == []
+    assert result["core_cached"] is False
+    assert result["final_cached"] is False
 
 
 def test_a_stage_without_a_key_always_runs():
@@ -108,6 +129,47 @@ def test_final_tag_carries_the_cache_scope_prefix():
     unscoped = {f"{BASE}-final:529ddb0d1111"}
     assert cs.plan(BASE, data, prefix="ref-abc-", run=fake_registry(unscoped))["final_cached"] is False
     assert cs.plan(BASE, data, run=fake_registry(unscoped))["final_tag"] == "529ddb0d1111"
+
+
+def test_on_ghcr_runs_the_exact_manifest_lookup(capsys):
+    calls = []
+
+    def run(command, capture_output=False):
+        calls.append((command, capture_output))
+        return subprocess.CompletedProcess(command, 0 if len(calls) == 1 else 1)
+
+    assert cs.on_ghcr(BASE, "core", "key", run=run, prefix="ref-abc-")
+    assert not cs.on_ghcr(BASE, "final", "finalkey", run=run)
+    assert calls == [
+        (["oras", "manifest", "fetch", f"{BASE}-core:ref-abc-key"], True),
+        (["oras", "manifest", "fetch", f"{BASE}-final:finalkey"], True),
+    ]
+    assert capsys.readouterr().err == (
+        f"{BASE}-core:ref-abc-key: on GHCR, no job\n"
+        f"{BASE}-final:finalkey: not there\n"
+    )
+
+
+def test_outputs_encode_true_flags_and_nonempty_keys():
+    assert cs.outputs(
+        {
+            "early_keys": ["early0"],
+            "late_keys": ["chunk1"],
+            "core_cached": True,
+            "core_tag": "ref-core",
+            "final_cached": True,
+            "final_tag": "ref-final",
+        }
+    ) == "\n".join(
+        [
+            'early_keys=["early0"]',
+            'late_keys=["chunk1"]',
+            "core_cached=true",
+            "core_tag=ref-core",
+            "final_cached=true",
+            "final_tag=ref-final",
+        ]
+    )
 
 
 def test_main_passes_the_optional_key_prefix(tmp_path, capsys, monkeypatch):
