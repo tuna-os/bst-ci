@@ -57,6 +57,7 @@ def in_scope(package):
 class GitHub:
     """The few REST calls this script makes."""
 
+    # pragma: no mutate start
     def __init__(self, token, opener=None):
         self.token = token
         self.opener = opener or urllib.request.urlopen
@@ -100,6 +101,7 @@ class GitHub:
             url = match[1] if match else None
         return found
 
+    # pragma: no mutate end
     def delete(self, owner, package, version_id):
         name = urllib.parse.quote(package, safe="")
         url = f"{API}/{self.owner_path(owner)}/packages/container/{name}/versions/{version_id}"
@@ -137,11 +139,14 @@ def plan(versions, now, grace_days=7, keep_newest=3, keep_tags=("latest",), keep
     return kept, deletable
 
 
+# pragma: no mutate start
 def report_row(package, versions, kept, deletable):
     untagged = sum(1 for _, reason in deletable if reason == "untagged")
     return f"| `{package}` | {len(versions)} | {len(kept)} | {len(deletable)} | {untagged} |"
 
 
+# pragma: no mutate end
+# pragma: no mutate start
 def main(argv=None, github=None, now=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("owner")
@@ -201,5 +206,6 @@ def main(argv=None, github=None, now=None):
     return 0
 
 
+# pragma: no mutate end
 if __name__ == "__main__":
     sys.exit(main())

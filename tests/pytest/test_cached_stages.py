@@ -131,6 +131,47 @@ def test_final_tag_carries_the_cache_scope_prefix():
     assert cs.plan(BASE, data, run=fake_registry(unscoped))["final_tag"] == "529ddb0d1111"
 
 
+def test_on_ghcr_runs_the_exact_manifest_lookup(capsys):
+    calls = []
+
+    def run(command, capture_output=False):
+        calls.append((command, capture_output))
+        return subprocess.CompletedProcess(command, 0 if len(calls) == 1 else 1)
+
+    assert cs.on_ghcr(BASE, "core", "key", run=run, prefix="ref-abc-")
+    assert not cs.on_ghcr(BASE, "final", "finalkey", run=run)
+    assert calls == [
+        (["oras", "manifest", "fetch", f"{BASE}-core:ref-abc-key"], True),
+        (["oras", "manifest", "fetch", f"{BASE}-final:finalkey"], True),
+    ]
+    assert capsys.readouterr().err == (
+        f"{BASE}-core:ref-abc-key: on GHCR, no job\n"
+        f"{BASE}-final:finalkey: not there\n"
+    )
+
+
+def test_outputs_encode_true_flags_and_nonempty_keys():
+    assert cs.outputs(
+        {
+            "early_keys": ["early0"],
+            "late_keys": ["chunk1"],
+            "core_cached": True,
+            "core_tag": "ref-core",
+            "final_cached": True,
+            "final_tag": "ref-final",
+        }
+    ) == "\n".join(
+        [
+            'early_keys=["early0"]',
+            'late_keys=["chunk1"]',
+            "core_cached=true",
+            "core_tag=ref-core",
+            "final_cached=true",
+            "final_tag=ref-final",
+        ]
+    )
+
+
 def test_main_passes_the_optional_key_prefix(tmp_path, capsys, monkeypatch):
     matrix = tmp_path / "matrix.json"
     matrix.write_text(json.dumps({"core": "a.bst", "core_key": "corekey", "matrix": {}, "cache_keys": {}}))

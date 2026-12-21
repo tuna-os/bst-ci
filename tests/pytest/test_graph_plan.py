@@ -246,6 +246,100 @@ def test_shared_closure_joins_the_best_fitting_job():
 
     # Both jobs fit the overlapping closure; equal overlap goes to the lighter job.
     assert plan.core == ["shared-b.bst"]
+    assert plan.jobs == [
+        ["large-sink.bst"],
+        ["shared-a.bst", "a-only.bst", "sink-a.bst", "c-only.bst", "sink-c.bst"],
+        ["b-only.bst", "sink-b.bst"],
+    ]
+
+
+def test_shared_closure_prefers_the_job_with_the_greatest_overlap():
+    elements = graph(
+        record("base.bst"),
+        record("independent.bst"),
+        record("sink-a.bst", build=["base.bst"]),
+        record("sink-b.bst", build=["base.bst"]),
+        record("sink-c.bst", build=["base.bst"]),
+    )
+    cost = {
+        "base.bst": 4,
+        "independent.bst": 2,
+        "sink-a.bst": 10,
+        "sink-b.bst": 10,
+        "sink-c.bst": 2,
+    }
+
+    plan = g.plan_graph(elements, 2, cost=cost)
+
+    assert plan.core == ["base.bst"]
+    assert plan.jobs == [["independent.bst", "sink-b.bst"], ["sink-a.bst", "sink-c.bst"]]
+
+
+def test_one_requested_job_stays_one_job():
+    elements = graph(record("a.bst"), record("b.bst"), record("c.bst"))
+
+    plan = g.plan_graph(elements, 1)
+
+    assert plan.core == []
+    assert plan.jobs == [["a.bst", "b.bst", "c.bst"]]
+
+
+def test_zero_requested_jobs_is_clamped_to_one():
+    plan = g.plan_graph(graph(record("a.bst"), record("b.bst")), 0, peel=True)
+
+    assert plan.jobs == [["a.bst", "b.bst"]]
+
+
+def test_duplicate_factor_unions_all_core_and_job_targets():
+    elements = graph(
+        record("base.bst"),
+        record("core-a.bst", build=["base.bst"]),
+        record("core-b.bst", build=["base.bst"]),
+        record("job-a.bst", build=["core-a.bst"]),
+        record("job-b.bst", build=["core-a.bst"]),
+    )
+
+    assert g.duplicate_factor(
+        elements,
+        ["core-a.bst", "core-b.bst"],
+        [["job-a.bst"], ["job-b.bst"]],
+    ) == 1.0
+
+
+def test_duplicate_factor_counts_overlapping_targets_within_a_job():
+    elements = graph(
+        record("a.bst"),
+        record("b.bst"),
+        record("c.bst", build=["a.bst"]),
+    )
+
+    assert g.duplicate_factor(elements, [], [["a.bst", "b.bst"], ["c.bst"]]) == 4 / 3
+
+
+def test_duplicate_factor_for_an_empty_plan_is_one():
+    assert g.duplicate_factor([], [], []) == 1.0
+
+
+def test_duplicate_factor_treats_unplanned_names_as_singletons():
+    elements = graph(record("cached.bst", state="cached"))
+
+    assert g.duplicate_factor(elements, ["cached.bst"], [["unplanned.bst"]]) == 1.0
+
+
+def test_peel_spends_default_cost_budget_on_multiple_sinks():
+    records = [
+        record("a-dep1.bst"),
+        record("a-dep2.bst"),
+        record("a-aggregate.bst", build=["a-dep1.bst", "a-dep2.bst"]),
+        record("z-dep1.bst"),
+        record("z-dep2.bst"),
+        record("z-aggregate.bst", build=["z-dep1.bst", "z-dep2.bst"]),
+        *(record(f"other{i}.bst") for i in range(3)),
+    ]
+
+    plan = g.plan_graph(graph(*records), 4, peel=True)
+
+    assert plan.peeled == ["a-aggregate.bst", "z-aggregate.bst"]
 
 
 def test_peel_keeps_an_expensive_sink():

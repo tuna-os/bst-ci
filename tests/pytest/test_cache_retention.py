@@ -33,6 +33,14 @@ def test_scope_is_cache_packages_only():
     assert not cr.in_scope("cache-x/published-image")
 
 
+def test_tags_and_timestamp_handle_incomplete_api_records():
+    created = NOW.isoformat().replace("+00:00", "Z")
+
+    assert cr.tags_of({}) == []
+    assert cr.tags_of({"metadata": {"container": {"tags": None}}}) == []
+    assert cr.timestamp({"created_at": created}) == NOW
+
+
 def test_plan_keeps_latest_grace_newest_and_keep_file():
     versions = [
         version(1, 30, ["latest"]),
@@ -195,3 +203,23 @@ def test_github_falls_back_to_a_user_and_treats_404_as_no_package():
     gh = cr.GitHub("t", opener=opener)
     assert gh.versions("someone", "x/cache-x") == []
     assert gh.owner_path("someone") == "users/someone"
+
+
+def test_github_delete_uses_the_encoded_package_and_version_url():
+    urls = []
+    responses = [Response({}), Response({})]
+
+    def opener(request, timeout):
+        urls.append((request.get_method(), request.full_url))
+        return responses.pop(0)
+
+    cr.GitHub("token", opener=opener).delete("tuna-os", "brussels/cache-brussels-core", 42)
+
+    assert urls == [
+        ("GET", "https://api.github.com/orgs/tuna-os"),
+        (
+            "DELETE",
+            "https://api.github.com/orgs/tuna-os/packages/container/"
+            "brussels%2Fcache-brussels-core/versions/42",
+        ),
+    ]

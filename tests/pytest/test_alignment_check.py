@@ -151,3 +151,11 @@ def test_allow_list_marks_causes_and_fatal_fails_only_on_new_ones(tmp_path, caps
     # Without --fatal the report never fails.
     allow.write_text("")
     assert ac.main(args) == 0
+
+
+def test_read_allow_handles_missing_file_and_splits_inline_comments(tmp_path):
+    allow = tmp_path / "allow.txt"
+    allow.write_text("  # comment\nfirst#middle#last\nsecond/*  # another comment\n")
+
+    assert ac.read_allow(None) == []
+    assert ac.read_allow(allow) == ["first", "second/*"]

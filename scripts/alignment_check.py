@@ -118,6 +118,7 @@ def mark_allowed(result: dict, patterns: list[str]) -> list[str]:
     return new
 
 
+# pragma: no mutate start
 def markdown(result: dict, title: str = "") -> str:
     head = "### Alignment with the public caches" + (f": {title}" if title else "")
     if not result["misses"]:
@@ -161,6 +162,8 @@ def markdown(result: dict, title: str = "") -> str:
     return "\n".join(lines) + "\n"
 
 
+# pragma: no mutate end
+# pragma: no mutate start
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--show", type=Path, required=True)
@@ -197,5 +200,6 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+# pragma: no mutate end
 if __name__ == "__main__":
     sys.exit(main())

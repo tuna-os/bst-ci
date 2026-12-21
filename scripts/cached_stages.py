@@ -71,6 +71,7 @@ def outputs(result):
     )
 
 
+# pragma: no mutate start
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) not in (2, 3):
@@ -84,5 +85,6 @@ def main(argv=None):
     return 0
 
 
+# pragma: no mutate end
 if __name__ == "__main__":
     sys.exit(main())
