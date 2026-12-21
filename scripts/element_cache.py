@@ -137,6 +137,8 @@ def fields(buf):
     Fixed-size fields are skipped; none of the messages read here has one
     that matters.
     """
+    if not isinstance(buf, (bytes, bytearray)):
+        raise ValueError("message must be bytes")
     pos = 0
     while pos < len(buf):
         tag, pos = _varint(buf, pos)
