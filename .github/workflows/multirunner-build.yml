@@ -900,6 +900,14 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      - name: Surface failed BuildStream element logs
+        if: failure()
+        run: |
+          python3 .bst-ci/scripts/failed_build_logs.py logs/build-core.log \
+            --log-dir logs \
+            --log-dir "$HOME/.cache/buildstream/logs" \
+            --summary "$GITHUB_STEP_SUMMARY"
+
   # ── Phase 2b: Core overflow (parallel, only when core timed out) ──
   # Each job restores the partial core CAS core just pushed and builds its
   # own share of what core left unbuilt (scripts/core_overflow.py), so the
