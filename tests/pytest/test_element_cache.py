@@ -126,6 +126,12 @@ def test_fields_refuses_truncated_input():
         list(ec.fields(field_bytes(5, b"hello")[:-2]))
 
 
+@pytest.mark.parametrize("message", [bytes([0x09, 1, 2]), bytes([0x0D, 1])])
+def test_fields_refuses_truncated_fixed_width_input(message):
+    with pytest.raises(ValueError, match="truncated field"):
+        list(ec.fields(message))
+
+
 def test_artifact_objects_walks_the_files_tree_and_metadata(tmp_path):
     hashes = make_artifact(tmp_path, "p", "e", KEY_A)
     artifact = (tmp_path / "artifacts/refs/p/e" / KEY_A).read_bytes()

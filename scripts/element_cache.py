@@ -154,11 +154,11 @@ def fields(buf):
             pos += length
         elif wire == 1:
             if pos + 8 > len(buf):
-                raise ValueError("truncated fixed64 field")
+                raise ValueError("truncated field")
             pos += 8
         elif wire == 5:
             if pos + 4 > len(buf):
-                raise ValueError("truncated fixed32 field")
+                raise ValueError("truncated field")
             pos += 4
         else:
             raise ValueError(f"unsupported wire type {wire}")
