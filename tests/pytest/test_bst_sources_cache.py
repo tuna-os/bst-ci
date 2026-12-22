@@ -34,5 +34,5 @@ def test_source_cache_saves_only_run_when_exact_key_missed():
     for job in ("build_core", "build_deps", "build_early"):
         step = named_step(job, "Save BuildStream sources after checkpoint")
 
-        assert step["uses"] .startswith("actions/cache/save@")
+        assert step["uses"].startswith("actions/cache/save@")
         assert "steps.sources.outputs.cache-hit != 'true'" in step["if"]
