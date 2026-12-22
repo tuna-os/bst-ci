@@ -137,10 +137,14 @@ def test_public_refs_maps_available_keys_to_local_refs(tmp_path):
     make_artifact(cache, "p", "pub", KEY_A)
     make_artifact(cache, "p", "own", KEY_B)
     show = tmp_path / "show.txt"
-    show.write_text(f"available pub.bst {KEY_A}\ncached own.bst {KEY_B}\nbuildable x.bst {'f' * 64}\n")
+    show.write_text(
+        "   available j.bst:pub.bst\n      cached own.bst\n  not cached x.bst\n   available no-key.bst\n"
+    )
+    keys = tmp_path / "keys.txt"
+    keys.write_text(f"j.bst:pub.bst {KEY_A}\nown.bst {KEY_B}\nx.bst {'f' * 64}\n")
     out = tmp_path / "refs.txt"
 
-    assert ec.public_refs(cache, show, out) == 1
+    assert ec.public_refs(cache, show, keys, out) == 1
     assert out.read_text() == f"{REFS}/p/pub/{KEY_A}\n"
 
 
@@ -148,23 +152,27 @@ def test_public_refs_cli_with_nothing_available_writes_empty_file(tmp_path):
     cache = tmp_path / "cache"
     make_artifact(cache, "p", "own", KEY_B)
     show = tmp_path / "show.txt"
-    show.write_text(f"buildable own.bst {KEY_B}\n")
+    show.write_text("  not cached own.bst\n")
+    keys = tmp_path / "keys.txt"
+    keys.write_text(f"own.bst {KEY_B}\n")
     out = tmp_path / "refs.txt"
 
-    assert ec.main(["public-refs", str(cache), str(show), str(out)]) == 0
+    assert ec.main(["public-refs", str(cache), str(show), str(keys), str(out)]) == 0
     assert out.read_text() == ""
 
 
 def test_no_remotes_writes_an_empty_list_that_prunes_nothing(stubs, tmp_path):  # noqa: F811
-    """No remote configured: every state is buildable/cached, none `available`."""
+    """No remote configured: no state is `available`."""
     cache = tmp_path / "cache"
     own = make_artifact(cache, "p", "own", KEY_B)
     show = tmp_path / "show.txt"
-    show.write_text(f"cached own.bst {KEY_B}\n")
+    show.write_text("      cached own.bst\n")
+    keys = tmp_path / "keys.txt"
+    keys.write_text(f"own.bst {KEY_B}\n")
     refs = tmp_path / "refs.txt"
     out_list = tmp_path / "out.list"
 
-    assert ec.main(["public-refs", str(cache), str(show), str(refs)]) == 0
+    assert ec.main(["public-refs", str(cache), str(show), str(keys), str(refs)]) == 0
     assert ec.main(["public-objects", str(cache), str(refs), str(out_list)]) == 0
     assert out_list.read_text() == ""
 
