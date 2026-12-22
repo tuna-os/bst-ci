@@ -47,8 +47,18 @@ def _minutes(start: str | None, end: str | None) -> float | None:
     return round((b - a).total_seconds() / 60, 1) if a and b else None
 
 
+# Matrix jobs of multirunner-build.yml ("Build <job>"). The prefix before " / "
+# is the caller's own job id, so do not match on it.
+_OVERFLOW_JOB = re.compile(r"\bbuild core-overflow\d")
+_EARLY_JOB = re.compile(r"\bbuild early\d")
+
+
 def job_kind(name: str) -> str:
     n = name.lower()
+    if _OVERFLOW_JOB.search(n):
+        return "core"
+    if _EARLY_JOB.search(n):
+        return "chunk"
     if "planning" in n:
         return "planning"
     if "build_core" in n:

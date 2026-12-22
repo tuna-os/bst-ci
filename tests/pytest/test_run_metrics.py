@@ -4,6 +4,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
 import run_metrics as r  # noqa: E402
 
@@ -54,6 +56,33 @@ def _job(name, start, end, steps, conclusion="success"):
         "created_at": "2026-12-05T00:00:00Z", "started_at": start, "completed_at": end,
         "steps": [{"name": n, "conclusion": "success", "started_at": start, "completed_at": end} for n in steps],
     }
+
+
+@pytest.mark.parametrize(("name", "kind"), [
+    ("pass1 / planning", "planning"),
+    ("pass1 / build_core", "core"),
+    ("pass1 / Build core-overflow0", "core"),
+    ("multirunner / Build core-overflow0", "core"),
+    ("pass1 / Build early0-kernel", "chunk"),
+    ("multirunner / Build early0-kernel", "chunk"),
+    ("pass1 / Build chunk0-foo", "chunk"),
+    ("multirunner / Build chunk0-foo", "chunk"),
+    ("build_final", "final"),
+    ("sign_final", "other"),
+    ("lint", "other"),
+])
+def test_job_kind_does_not_depend_on_the_callers_job_id(name, kind):
+    assert r.job_kind(name) == kind
+
+
+def test_noop_early_chunks_are_counted():
+    jobs = [
+        _job("pass1 / Build early0-a", "2026-12-05T00:01:00Z", "2026-12-05T00:02:00Z", ["Check GHCR for cached chunk"]),
+        _job("pass1 / Build early1-b", "2026-12-05T00:01:00Z", "2026-12-05T00:31:00Z", ["Build Chunk"]),
+    ]
+    s = r.summarize_jobs(jobs)
+    assert s["chunk"]["jobs"] == 2
+    assert s["chunk"]["noop_chunks"] == 1
 
 
 def test_noop_chunks_are_those_without_a_build_step():
