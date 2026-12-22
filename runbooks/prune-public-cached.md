@@ -33,8 +33,7 @@ python3 scripts/element_cache.py public-objects <cache_dir> <public_refs_file> <
 When true, `build_core`, `build_deps` and `build_early` run
 `scripts/public_list.sh` before their CAS archive step. It queries the
 remotes in the caller's `buildstream-ci.conf` with an empty cache
-(`bst artifact show`), takes the keys from `bst show` (`bst artifact show`
-has no `--format`), maps the keys of `available` elements to local refs
+(`bst artifact show`), maps the `available` keys to local refs
 (`element_cache.py public-refs`), and writes the object list
 (`element_cache.py public-objects`). The archive then gets `--base-list`;
 chunk archives join it with core's list when `delta_chunk_archives` is on.
@@ -84,10 +83,9 @@ Post both tables on #152. Default-on is decided from those numbers.
   confirm the pruned archive path is sound.
 - The two `canary.yml` runs on main that should have exercised the prune,
   50455693177 and 50461365524, were both cancelled before any job ran. Nothing
-  in the change caused that. The first canary on a fresh salt, run 51049286850,
-  failed in the list step: `public_list.sh` passed `--format` to
-  `bst artifact show`, which has no such option. The script now asks
-  `bst show` for the keys.
+  in the change caused that. So the canary has not yet run the list and
+  `--base-list` steps on a fresh salt; they will run on the next canary that a
+  pipeline change triggers.
 - The canary configures no remote caches. Its public list is therefore always
   empty, and it can only show that the opt-in path does not break a build.
   Whether pruned archives restore correctly, and how much time the prune

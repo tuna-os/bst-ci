@@ -19,24 +19,16 @@ scratch="$tmp/empty-cas"
 mkdir -p "$scratch"
 arch_opt=()
 if [ -n "${BST_ARCH:-}" ]; then arch_opt=(-o arch "$BST_ARCH"); fi
-bst2() {
-  podman run --rm --privileged --device /dev/fuse \
-    --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
-    -v "$GITHUB_WORKSPACE:/src:rw" \
-    -v "$scratch:/root/.cache/buildstream:rw" -w /src "$BST2_IMAGE" "$@"
-}
-# Two queries: `bst artifact show` has the remote state but no --format, so no
-# keys; `bst show` has the keys but does not ask the remotes.
 # shellcheck disable=SC2086  # target lists are space-separated element names
-bst2 python3 /src/.bst-ci/scripts/bst_parallel_query.py \
-  --no-interactive --config /src/buildstream-ci.conf "${arch_opt[@]}" \
-  artifact show --deps all $TARGETS ${EXTRA_CORE_TARGETS:-} > "$tmp/public-show.txt"
-# shellcheck disable=SC2086
-bst2 bst --no-interactive --config /src/buildstream-ci.conf "${arch_opt[@]}" \
-  show --deps all --format '%{name} %{full-key}' \
-  $TARGETS ${EXTRA_CORE_TARGETS:-} > "$tmp/public-keys.txt"
-python3 .bst-ci/scripts/element_cache.py public-refs \
-  "$cache" "$tmp/public-show.txt" "$tmp/public-keys.txt" "$tmp/public-refs.txt"
+podman run --rm --privileged --device /dev/fuse \
+  --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
+  -v "$GITHUB_WORKSPACE:/src:rw" \
+  -v "$scratch:/root/.cache/buildstream:rw" -w /src "$BST2_IMAGE" \
+  python3 /src/.bst-ci/scripts/bst_parallel_query.py \
+    --no-interactive --config /src/buildstream-ci.conf "${arch_opt[@]}" \
+    artifact show --deps all --format '%{state} %{full-name} %{full-key}' \
+    $TARGETS ${EXTRA_CORE_TARGETS:-} > "$tmp/public-show.txt"
+python3 .bst-ci/scripts/element_cache.py public-refs "$cache" "$tmp/public-show.txt" "$tmp/public-refs.txt"
 refs_count=$(wc -l < "$tmp/public-refs.txt" | tr -d ' ')
 echo "public refs: $refs_count" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 python3 .bst-ci/scripts/element_cache.py public-objects "$cache" "$tmp/public-refs.txt" "$tmp/public-objects.list" \

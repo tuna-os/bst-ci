@@ -46,16 +46,15 @@ Usage:
                           [--missing FILE] [--parallel N]
     element_cache.py keys <name=key ...>      (writes keys, one per line)
     element_cache.py public-objects <cache_dir> <public_refs_file> <out_list>
-    element_cache.py public-refs <cache_dir> <show_file> <keys_file> <out_refs>
+    element_cache.py public-refs <cache_dir> <show_file> <out_refs>
     element_cache.py outputs <plan_keys_file> <final_keys_file>
 
 `outputs` prints the workflow outputs `element_keys` and `final_element_keys`.
 A list too long for one environment variable is not printed: see key_outputs.
 
-`public-refs` turns `bst artifact show` output (`show_file`, the states) and
-`bst show --format '%{name} %{full-key}'` output (`keys_file`) into the refs
-file `public-objects` reads: every local ref whose key a remote has (state
-`available`). `bst artifact show` has no `--format`, so it cannot print keys.
+`public-refs` turns `bst artifact show --format '%{state} %{full-name}
+%{full-key}'` output into the refs file `public-objects` reads: every local
+ref whose key a remote has (state `available`).
 
 `public-objects` writes the CAS objects that only publicly cached artifacts
 need, in the `cas_transport.py archive --base-list` format, so the archive
@@ -695,24 +694,19 @@ def public_objects(cache_dir, refs_file, out_list):
     return len(keep), total
 
 
-def public_refs(cache_dir, show_file, keys_file, out_refs):
+def public_refs(cache_dir, show_file, out_refs):
     """Write the local ref paths whose key a remote has; return their count.
 
-    `show_file` holds `<state> <element>` lines, `keys_file` `<element> <key>`
-    lines. Only state `available` (a remote has it, the local cache does not
-    answer) counts. Matching on the key alone avoids guessing how BuildStream
-    spells the element in the ref path.
+    `show_file` holds `<state> <element> <key>` lines. Only state `available`
+    (a remote has it, the local cache does not answer) counts. Matching on
+    the key alone avoids guessing how BuildStream spells the element in the
+    ref path.
     """
-    available = set()
-    for line in Path(show_file).read_text().splitlines():
-        state, _, element = line.strip().partition(" ")
-        if state == "available":
-            available.add(element.strip())
     keys = set()
-    for line in Path(keys_file).read_text().splitlines():
-        element, _, key = line.strip().rpartition(" ")
-        if element in available and KEY.fullmatch(key):
-            keys.add(key)
+    for line in Path(show_file).read_text().splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0] == "available" and KEY.fullmatch(parts[-1]):
+            keys.add(parts[-1])
     refs = local_refs(cache_dir)
     found = sorted(path for key in keys for path in refs.get(key, []))
     Path(out_refs).write_text("".join(f"{path}\n" for path in found))
@@ -752,7 +746,7 @@ def main(argv=None):
         p.add_argument(name)
 
     p = sub.add_parser("public-refs")
-    for name in ("cache_dir", "show_file", "keys_file", "out_refs"):
+    for name in ("cache_dir", "show_file", "out_refs"):
         p.add_argument(name)
 
     p = sub.add_parser("outputs")
@@ -779,7 +773,7 @@ def main(argv=None):
         return 0
     if args.command == "public-refs":
         try:
-            count = public_refs(args.cache_dir, args.show_file, args.keys_file, args.out_refs)
+            count = public_refs(args.cache_dir, args.show_file, args.out_refs)
         except OSError as error:
             print(f"::error::public-refs: {error}", file=sys.stderr)
             return 1
