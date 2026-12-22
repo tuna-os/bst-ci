@@ -159,3 +159,39 @@ def test_read_allow_handles_missing_file_and_splits_inline_comments(tmp_path):
 
     assert ac.read_allow(None) == []
     assert ac.read_allow(allow) == ["first", "second/*"]
+
+
+def _query_message(name):
+    """The line that bst_parallel_query.py prints, taken from its source."""
+    source = (ROOT / "scripts" / "bst_parallel_query.py").read_text()
+    assert ac.EVICTED in source
+    return f"{name}{ac.EVICTED}https://cache.example:11001: Failed to download blob 0f: 5\n"
+
+
+def test_an_evicted_artifact_is_not_a_cause(tmp_path):
+    """The remote lists the key, so the graph matches. Every new cause of
+    brussels run 51093129598 was one of these."""
+    show, artifacts, log = tmp_path / "show.txt", tmp_path / "artifacts.txt", tmp_path / "query.log"
+    show.write_text(GRAPH)
+    artifacts.write_text(ARTIFACTS)
+    log.write_text("warning: unrelated\n" + _query_message(f"{GBM}core-deps/oo7-pam.bst"))
+    out, report = tmp_path / "out.json", tmp_path / "out.md"
+    args = ["--show", str(show), "--artifacts", str(artifacts), "--json", str(out), "--markdown", str(report)]
+    allow = tmp_path / "allow.txt"
+    allow.write_text("tuna/goa.bst\n")
+    args += ["--allow", str(allow), "--fatal"]
+    assert ac.main(args) == 2
+    assert json.loads(out.read_text())["new_causes"] == [f"{GBM}core-deps/oo7-pam.bst"]
+    assert ac.main([*args, "--query-log", str(log)]) == 0
+    result = json.loads(out.read_text())
+    assert result["new_causes"] == []
+    assert result["evicted"] == 1
+    assert "1 junction elements have the right key" in report.read_text()
+
+
+def test_a_project_element_is_never_evicted_from_the_report():
+    """Only junction keys are compared with Dakota: an override stays a cause."""
+    elements = graph_plan.parse_show(GRAPH)
+    r = ac.check(elements, graph_plan.read_availability(ARTIFACTS), TIMES, {"tuna/goa.bst"})
+    assert "tuna/goa.bst" in {s["source"] for s in r["sources"]}
+    assert r["evicted"] == 0

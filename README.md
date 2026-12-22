@@ -878,6 +878,10 @@ The cause is the project element under it, or the junction element itself
 when a patch or an option changed it. Each cause gets the number of
 elements and the build minutes that it costs.
 
+An element whose content the remote deleted still has Dakota's key, so it is
+not a cause. The estimate reads those from the messages of
+`scripts/bst_parallel_query.py` (`--query-log`) and only counts them.
+
 - The plan job of `multirunner-build.yml` puts this report in its summary
   before each build.
 - `estimate-build.yml` puts it in the pull request comment. With
