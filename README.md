@@ -694,6 +694,28 @@ jobs:
       run_id: ${{ github.event.workflow_run.id }}
 ```
 
+### Report a build that stopped succeeding
+
+With soft budgets, a build that never publishes looks the same as one that is
+still converging. `staleness-check.yml` is a reusable workflow that checks the
+result. When the build workflow has no successful run on the default branch in
+`stale_hours` (default 48), it opens an issue in the repository of the caller.
+It closes the issue after the next success.
+
+```yaml
+on:
+  schedule:
+    - cron: '20 9 * * *'
+jobs:
+  check:
+    uses: tuna-os/bst-ci/.github/workflows/staleness-check.yml@<sha> # main
+    permissions:
+      actions: read
+      issues: write
+    with:
+      build_workflow: build-multirunner.yml
+```
+
 ### Report old cache versions
 
 `cache-retention.yml` is a reusable workflow. It counts the versions of the
