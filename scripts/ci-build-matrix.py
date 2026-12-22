@@ -488,6 +488,10 @@ def main():
             elements = kept
         else:
             print(f"PLAN_AVAILABILITY file {availability} not found; planning without it", file=sys.stderr)
+    # Every element a job may have to build, planned or not: a remote can fail
+    # to deliver what it listed, and the job that then builds it saves it
+    # (element_cache.py --graph-keys, bst-ci#239).
+    write_plan_keys([e for e in all_elements if e["name"] != target], "graph-keys.txt")
     print(f"Found {len(elements)} elements to build", file=sys.stderr)
 
     if not elements:

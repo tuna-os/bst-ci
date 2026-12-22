@@ -282,10 +282,9 @@ def test_remote_query_and_final_build_share_config_and_element_keys():
     assert multirunner["on"]["workflow_call"]["outputs"]["element_keys"]["value"] == (
         "${{ jobs.planning.outputs.element_keys }}"
     )
-    assert canary["jobs"]["final1"]["with"]["element_keys"] == "${{ needs.pass1.outputs.element_keys }}"
+    assert canary["jobs"]["final1"]["with"]["plan_artifact"] == "${{ needs.pass1.outputs.plan_artifact }}"
 
     final_job = canary_final["jobs"]["final"]
-    assert final_job["env"]["ELEMENT_KEYS"] == "${{ inputs.element_keys }}"
     restore_step = next(
         step for step in final_job["steps"] if step.get("name") == "Restore the pass's caches"
     )

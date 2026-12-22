@@ -28,10 +28,9 @@ on:
       core_tag:
         required: true
         type: string
-      element_keys:
-        required: false
+      plan_artifact:
+        required: true
         type: string
-        default: ''
     outputs:
       built:
         description: 'Space-separated names of the elements this pass built, sorted'
@@ -61,7 +60,6 @@ jobs:
       MATRIX_KEYS: ${{ inputs.matrix_keys }}
       CACHE_KEYS: ${{ inputs.cache_keys }}
       CORE_TAG: ${{ inputs.core_tag }}
-      ELEMENT_KEYS: ${{ inputs.element_keys }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -78,17 +76,27 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Without the artifact, the next step restores the stage archives. An
+      # empty name would download every artifact of the run.
+      - name: Get the element cache keys
+        if: inputs.plan_artifact != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: ${{ inputs.plan_artifact }}
+          path: ${{ runner.temp }}/plan
+
       - name: Restore the pass's caches
         run: |
           set -euo pipefail
           cache="$HOME/.cache/buildstream"
           mkdir -p "$cache"
           missing=1
-          if [ -n "$ELEMENT_KEYS" ]; then
-            tr ' ' '\n' <<<"$ELEMENT_KEYS" > "$RUNNER_TEMP/plan-keys.txt"
+          if [ -s "$RUNNER_TEMP/plan/plan-keys.txt" ]; then
             base=$(python3 scripts/element_cache.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "")
             python3 scripts/element_cache.py pull "$cache" "$base" \
-              --plan-keys "$RUNNER_TEMP/plan-keys.txt" --missing "$RUNNER_TEMP/missing.txt"
+              --plan-keys "$RUNNER_TEMP/plan/plan-keys.txt" --graph-keys "$RUNNER_TEMP/plan/graph-keys.txt" \
+              --missing "$RUNNER_TEMP/missing.txt"
             missing=$(wc -l < "$RUNNER_TEMP/missing.txt")
           fi
           if [ "$missing" -eq 0 ]; then

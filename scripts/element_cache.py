@@ -25,7 +25,8 @@ Rules (as in projectbluefin/utah-packages, #142 section 5.6):
 
 - Only elements that the plan says no public cache has are pushed
   (`--plan-keys`). The rest comes from Dakota's, GNOME's and freedesktop-sdk's
-  caches.
+  caches. With `--graph-keys`, an unplanned element is pushed too when this job
+  had to build it, because no remote delivered it (bst-ci#239).
 - A registry or auth error is a warning, never a failed build. The element is
   then built or restored another way.
 - A bundle that pulls but does not give the element's ref is an error
@@ -36,7 +37,7 @@ Usage:
     element_cache.py ref <repository> <image_name> <arch_suffix>
     element_cache.py push <cache_dir> <base_ref> --plan-keys FILE
                           [--own-keys FILE] [--own-names NAMES] [--state FILE]
-                          [--dry-run]
+                          [--graph-keys FILE] [--dry-run]
     element_cache.py watch <cache_dir> <base_ref> --plan-keys FILE
                            [--own-keys FILE] [--own-names NAMES] --state FILE
                            --stop-file FILE
@@ -46,6 +47,10 @@ Usage:
     element_cache.py keys <name=key ...>      (writes keys, one per line)
     element_cache.py public-objects <cache_dir> <public_refs_file> <out_list>
     element_cache.py public-refs <cache_dir> <show_file> <out_refs>
+    element_cache.py outputs <plan_keys_file> <final_keys_file>
+
+`outputs` prints the workflow outputs `element_keys` and `final_element_keys`.
+A list too long for one environment variable is not printed: see key_outputs.
 
 `public-refs` turns `bst artifact show --format '%{state} %{full-name}
 %{full-key}'` output into the refs file `public-objects` reads: every local
@@ -62,6 +67,15 @@ build log for its key) or when its key is in `--own-keys` (the job's own
 targets, which a restored stage archive may already hold); `--own-names`
 gives those targets as element names, looked up in `--plan-keys`. `watch` runs
 `push` every `--interval` seconds until `--stop-file` exists, then once more.
+
+`--graph-keys` (graph-keys.txt of the plan-report artifact) names every element
+of the target's graph, planned or not. `push` and `watch` then also send an
+unplanned element that this job built. `pull` also gets the unplanned elements
+that an earlier run saved; one that nobody saved is not a miss.
+
+When the `--plan-keys` file does not exist, `pull` cannot tell what is missing.
+It warns and writes one key that no cache has to `--missing`, so that the
+caller restores the stage archives. An empty file is a plan with no elements.
 
 Exit codes: 0 on success, also when a push was skipped with a warning. `pull`
 exits 0 and writes the keys it could not get to `--missing`.
@@ -89,6 +103,11 @@ import cas_transport  # noqa: E402
 BUNDLE_MEDIA_TYPE = "application/vnd.buildstream.artifact.tar.zst"
 KEY = re.compile(r"[0-9a-f]{64}")
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+# Linux refuses a single `NAME=value` string of 128 KiB or more; the rest is
+# for the variable's name.
+MAX_OUTPUT_BYTES = 127 * 1024
+# In no cache, so a pull of it is always a miss: stands for an unknown plan.
+NO_SUCH_KEY = "0" * 64
 PULL_PARALLEL = 8
 
 # Artifact proto fields (buildstream/v2/artifact.proto, BuildStream 2.7).
@@ -336,6 +355,29 @@ def own_keys_for(path, names):
     return keys
 
 
+def key_outputs(plan_keys_file, final_keys_file):
+    """GitHub step outputs with the planned keys, for callers that read them.
+
+    Callers put `element_keys` in an environment variable, and a plan of about
+    1,100 elements passes what Linux takes for one. Such a caller then gets
+    one key that no cache has, so its pull reports a miss and it restores the
+    stage archives. A shortened list would look like the whole plan.
+    """
+    values = []
+    for path in (plan_keys_file, final_keys_file):
+        text = Path(path).read_text() if os.path.exists(path) else ""
+        values.append(" ".join(text.split()))
+    element_keys, final_element_keys = values
+    if len(element_keys.encode()) > MAX_OUTPUT_BYTES:
+        print(
+            "::warning title=element_keys is too long::the plan's keys do not fit in an environment"
+            " variable; read plan-keys.txt from the artifact that the plan_artifact output names",
+            file=sys.stderr,
+        )
+        element_keys, final_element_keys = f"see-plan_artifact={NO_SUCH_KEY}", ""
+    return f"element_keys={element_keys}\nfinal_element_keys={final_element_keys}"
+
+
 def remote_tags(base_ref, opener=None):
     """Set of tags of `base_ref`; empty when the package does not exist yet.
 
@@ -559,21 +601,29 @@ def pull_one(cache_dir, base_ref, key, restore_layer=None):
 
 
 def pull(
-    cache_dir, base_ref, plan_keys, missing_file=None, parallel=PULL_PARALLEL, tags=None, puller=pull_one
+    cache_dir,
+    base_ref,
+    plan_keys,
+    missing_file=None,
+    parallel=PULL_PARALLEL,
+    tags=None,
+    puller=pull_one,
+    graph_keys=(),
 ):
     """Pull the bundle of every planned key that the local cache lacks.
 
     Returns (hits, misses). The keys that are missing afterwards go to
-    `missing_file`, so the caller can restore them another way.
+    `missing_file`, so the caller can restore them another way. A key only in
+    `graph_keys` is pulled when the registry has it and is never a miss.
     """
     os.makedirs(cache_dir, exist_ok=True)
     present = set(local_refs(cache_dir))
     wanted = sorted(k for k in plan_keys if k not in present)
-    if tags is None and wanted:
+    unplanned = sorted(k for k in set(graph_keys) - set(plan_keys) if k not in present)
+    if tags is None and (wanted or unplanned):
         tags = remote_tags(base_ref)
     tags = tags or set()
-    misses = [k for k in wanted if k not in tags]
-    to_pull = [k for k in wanted if k in tags]
+    to_pull = [k for k in wanted + unplanned if k in tags]
     started = time.monotonic()
     hits = 0
     if to_pull:
@@ -676,6 +726,7 @@ def main(argv=None):
         p.add_argument("cache_dir")
         p.add_argument("base_ref")
         p.add_argument("--plan-keys", required=True)
+        p.add_argument("--graph-keys")
         if command != "pull":
             p.add_argument("--own-keys")
             p.add_argument("--own-names", default="")
@@ -698,12 +749,19 @@ def main(argv=None):
     for name in ("cache_dir", "show_file", "out_refs"):
         p.add_argument(name)
 
+    p = sub.add_parser("outputs")
+    for name in ("plan_keys_file", "final_keys_file"):
+        p.add_argument(name)
+
     p = sub.add_parser("keys")
     p.add_argument("pairs", nargs="*")
 
     args = parser.parse_args(argv)
     if args.command == "ref":
         print(ref(args.repository, args.image_name, args.arch_suffix))
+        return 0
+    if args.command == "outputs":
+        print(key_outputs(args.plan_keys_file, args.final_keys_file))
         return 0
     if args.command == "keys":
         out = io.StringIO()
@@ -733,23 +791,35 @@ def main(argv=None):
         )
         return 0
     plan_keys = read_keys(args.plan_keys)
+    graph_keys = read_keys(args.graph_keys)
     own = (
         set()
         if args.command == "pull"
         else read_keys(args.own_keys) | own_keys_for(args.plan_keys, args.own_names)
     )
     if args.command == "pull":
-        pull(args.cache_dir, args.base_ref, plan_keys, args.missing, args.parallel)
+        if not os.path.exists(args.plan_keys):
+            warn(f"element cache: no plan file {args.plan_keys}; restore the stage archives")
+            plan_keys = {NO_SUCH_KEY}
+        pull(
+            args.cache_dir, args.base_ref, plan_keys, args.missing, args.parallel, graph_keys=graph_keys
+        )
     elif args.command == "push":
         pushed, skipped = push(
-            args.cache_dir, args.base_ref, plan_keys, own, args.state, args.dry_run, parallel=args.parallel
+            args.cache_dir,
+            args.base_ref,
+            plan_keys | graph_keys,
+            own,
+            args.state,
+            args.dry_run,
+            parallel=args.parallel,
         )
         print(f"element cache: {pushed} artifacts pushed, {skipped} not pushed", flush=True)
     else:
         watch(
             args.cache_dir,
             args.base_ref,
-            plan_keys,
+            plan_keys | graph_keys,
             own,
             args.state,
             args.stop_file,
