@@ -61,15 +61,15 @@ jobs:
       CACHE_KEYS: ${{ inputs.cache_keys }}
       CORE_TAG: ${{ inputs.core_tag }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup Just
-        uses: extractions/setup-just@v4.0.0  # zizmor: ignore[unpinned-tools] pinning just-version would change the just release used
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3  # v4.0.0 # zizmor: ignore[unpinned-tools] pinning just-version would change the just release used
 
       - name: Setup ORAS
-        uses: oras-project/setup-oras@v2.0.4
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128  # v2.0.4
 
       - name: Login to GHCR
         run: echo "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
@@ -81,7 +81,7 @@ jobs:
       - name: Get the element cache keys
         if: inputs.plan_artifact != ''
         continue-on-error: true
-        uses: actions/download-artifact@v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: ${{ inputs.plan_artifact }}
           path: ${{ runner.temp }}/plan
@@ -122,7 +122,7 @@ jobs:
       # A pass whose stages were all on GHCR ran no build job and has none.
       - name: Download the pass's build logs
         continue-on-error: true
-        uses: actions/download-artifact@v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: build-logs-canary-*-pass${{ inputs.pass }}
           path: ${{ runner.temp }}/pass-logs

@@ -192,8 +192,10 @@ One more workflow gates PRs:
 - **`actions-security.yml`**: job `lockfile` runs `gh actions-lock --verify`
   against `.github/workflows/actions.lock`, and job `zizmor` fails on any
   workflow security finding. The lockfile is generated: after adding a
-  workflow or changing any `uses:` line, run `gh actions-lock` and commit the
-  lockfile in the same PR.
+  workflow or changing any `uses:` line, run `gh actions-lock --no-narrow` and
+  commit the lockfile in the same PR. Pin external actions to a full commit
+  SHA with a `# vX.Y.Z` comment; without `--no-narrow` the tool changes the
+  SHAs back to tags.
 
 `yamllint` in CI uses a relaxed inline config, so a bare `yamllint` reports
 errors CI does not. [`CONTRIBUTING.md`](CONTRIBUTING.md) has the CI-equivalent

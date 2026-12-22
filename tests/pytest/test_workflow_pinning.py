@@ -59,3 +59,21 @@ def test_every_bst2_image_default_names_a_digest():
         assert re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", default), path.name
     # A rename of the input must not leave this test with nothing to check.
     assert found >= 1
+
+
+def test_every_external_action_is_pinned_to_a_commit_with_a_version_comment():
+    # An owner can move a tag with no change in this repository. The comment
+    # names the version for a reader and for Renovate.
+    pinned = re.compile(r"[^@\s]+@[0-9a-f]{40}  # v\d+(\.\d+)*( |$)")
+    # canary.yml calls this repository's own workflows; a docker:// reference
+    # has a digest instead of a commit.
+    exempt = re.compile(r"\./|docker://\S+@sha256:[0-9a-f]{64}$")
+    found = 0
+    for path in sorted(WORKFLOW.parent.glob("*.y*ml")):
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            uses = re.match(r"\s*(?:- )?uses:\s*(.+)", line)
+            if not uses or exempt.match(uses[1]):
+                continue
+            found += 1
+            assert pinned.match(uses[1]), f"{path.name}:{number}: {uses[1]}"
+    assert found >= 1
