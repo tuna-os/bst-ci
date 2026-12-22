@@ -3,7 +3,8 @@ from pathlib import Path
 
 import yaml
 
-WORKFLOW = Path(__file__).parents[2] / ".github/workflows/multirunner-build.yml"
+REPO = Path(__file__).resolve().parents[2]
+WORKFLOW = REPO / ".github/workflows/multirunner-build.yml"
 
 
 def planning_steps():
@@ -59,3 +60,29 @@ def test_every_bst2_image_default_names_a_digest():
         assert re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", default), path.name
     # A rename of the input must not leave this test with nothing to check.
     assert found >= 1
+
+
+def test_every_external_action_is_pinned_to_a_commit_with_a_version_comment():
+    # An owner can move a tag with no change in this repository. The comment
+    # names the version for a reader and for Renovate. Consumers copy the
+    # examples in the Markdown files, so the same rule applies there.
+    pinned = re.compile(r"[^@\s]+@[0-9a-f]{40}  # v\d+(\.\d+)*( |$)")
+    # canary.yml calls this repository's own workflows; a docker:// reference
+    # has a digest instead of a commit.
+    exempt = re.compile(r"\./|docker://\S+@sha256:[0-9a-f]{64}$")
+    workflows = sorted(WORKFLOW.parent.glob("*.y*ml"))
+    documents = sorted(p for p in REPO.rglob("*.md") if ".git" not in p.relative_to(REPO).parts)
+    found = {".yml": 0, ".yaml": 0, ".md": 0}
+    for path in workflows + documents:
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            uses = re.match(r"\s*(?:- )?uses:\s*(.+)", line)
+            if not uses or exempt.match(uses[1]):
+                continue
+            # test_doc_examples.py checks the examples that call this repository.
+            if path.suffix == ".md" and uses[1].startswith("tuna-os/bst-ci/"):
+                continue
+            found[path.suffix] += 1
+            assert pinned.match(uses[1]), f"{path.relative_to(REPO)}:{number}: {uses[1]}"
+    # A change of layout must not leave this test with nothing to check.
+    assert found[".yml"] >= 1
+    assert found[".md"] >= 1

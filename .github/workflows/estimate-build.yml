@@ -127,12 +127,12 @@ jobs:
       ALIGNMENT_ALLOW: ${{ inputs.alignment_allow }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
       - name: Checkout bst-ci scripts
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: tuna-os/bst-ci
           ref: ${{ job.workflow_sha }}
@@ -142,7 +142,7 @@ jobs:
       # The multirunner planning job's source cache, read only: it holds the
       # junction sources that `bst show` needs.
       - name: Restore BuildStream sources
-        uses: actions/cache/restore@v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.cache/buildstream/sources
           key: bst-sources-${{ inputs.image_name }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('elements/**/*.bst', 'project.conf', 'include/**', 'patches/**') }}-planning
@@ -255,7 +255,7 @@ jobs:
             gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@estimate/comment.md > /dev/null
           fi
 
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
           name: build-estimate-${{ inputs.image_name }}

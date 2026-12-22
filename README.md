@@ -362,7 +362,7 @@ The final job of a caller can download the artifact, pull the elements, and
 then restore the stage archives only if planned keys are missing:
 
 ```yaml
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         continue-on-error: true
         with:
           name: ${{ needs.multirunner.outputs.plan_artifact }}

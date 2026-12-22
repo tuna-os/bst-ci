@@ -117,8 +117,10 @@ The `gh actions-lock` command writes `actions.lock`. Do not edit that file by ha
 
 ```bash
 gh extension install github/gh-actions-lock --pin v0.4.1
-gh actions-lock
+gh actions-lock --no-narrow
 ```
+
+Pin each external action to a full commit SHA, with the version in a comment: `uses: owner/action@<sha>  # v1.2.3`. `tests/pytest/test_workflow_pinning.py` checks this. Without `--no-narrow`, `gh actions-lock` changes the SHAs back to tags.
 
 Then commit the new lockfile in the same pull request. `gh actions-lock --verify-local` is an offline check. It makes sure that each `uses:` line has an entry in the lockfile. It does not verify the source of the pin.
 
