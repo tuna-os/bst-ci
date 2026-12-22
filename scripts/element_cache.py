@@ -73,6 +73,10 @@ of the target's graph, planned or not. `push` and `watch` then also send an
 unplanned element that this job built. `pull` also gets the unplanned elements
 that an earlier run saved; one that nobody saved is not a miss.
 
+When the `--plan-keys` file does not exist, `pull` cannot tell what is missing.
+It warns and writes one key that no cache has to `--missing`, so that the
+caller restores the stage archives. An empty file is a plan with no elements.
+
 Exit codes: 0 on success, also when a push was skipped with a warning. `pull`
 exits 0 and writes the keys it could not get to `--missing`.
 """
@@ -102,6 +106,8 @@ EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 # Linux refuses a single `NAME=value` string of 128 KiB or more; the rest is
 # for the variable's name.
 MAX_OUTPUT_BYTES = 127 * 1024
+# In no cache, so a pull of it is always a miss: stands for an unknown plan.
+NO_SUCH_KEY = "0" * 64
 PULL_PARALLEL = 8
 
 # Artifact proto fields (buildstream/v2/artifact.proto, BuildStream 2.7).
@@ -368,7 +374,7 @@ def key_outputs(plan_keys_file, final_keys_file):
             " variable; read plan-keys.txt from the artifact that the plan_artifact output names",
             file=sys.stderr,
         )
-        element_keys, final_element_keys = f"see-plan_artifact={'0' * 64}", ""
+        element_keys, final_element_keys = f"see-plan_artifact={NO_SUCH_KEY}", ""
     return f"element_keys={element_keys}\nfinal_element_keys={final_element_keys}"
 
 
@@ -792,6 +798,9 @@ def main(argv=None):
         else read_keys(args.own_keys) | own_keys_for(args.plan_keys, args.own_names)
     )
     if args.command == "pull":
+        if not os.path.exists(args.plan_keys):
+            warn(f"element cache: no plan file {args.plan_keys}; restore the stage archives")
+            plan_keys = {NO_SUCH_KEY}
         pull(
             args.cache_dir, args.base_ref, plan_keys, args.missing, args.parallel, graph_keys=graph_keys
         )

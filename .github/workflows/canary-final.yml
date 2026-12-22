@@ -76,7 +76,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Without the artifact, the next step restores the stage archives. An
+      # empty name would download every artifact of the run.
       - name: Get the element cache keys
+        if: inputs.plan_artifact != ''
+        continue-on-error: true
         uses: actions/download-artifact@v8.0.2
         with:
           name: ${{ inputs.plan_artifact }}

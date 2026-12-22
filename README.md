@@ -342,11 +342,11 @@ tree or the sources.
 
 The script pushes the elements in the plan, which are normally the
 elements that no remote cache has. It also pushes an unplanned element that
-a job had to build, because no remote delivered it. If remote pruning leaves no build jobs,
-the fallback also schedules all uncached dependencies so the final job can
-restore their element or stage caches. It does not push a failed build. A
-registry error gives a warning and does not stop the build. Runs for pull
-requests do not push.
+a job had to build, because no remote delivered it. If remote pruning leaves
+no build jobs, the fallback also schedules all uncached dependencies so the
+final job can restore their element or stage caches. It does not push a failed
+build. A registry error gives a warning and does not stop the build. Runs for
+pull requests do not push.
 
 The stage archives do not change. The workflow output `plan_artifact` names
 the artifact that holds the files of the plan. Each line of a key file is
@@ -363,6 +363,7 @@ then restore the stage archives only if planned keys are missing:
 
 ```yaml
       - uses: actions/download-artifact@v8.0.2
+        continue-on-error: true
         with:
           name: ${{ needs.multirunner.outputs.plan_artifact }}
           path: ${{ runner.temp }}/plan
@@ -373,8 +374,11 @@ plan="$RUNNER_TEMP/plan"
 base=$(python3 element_cache.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "")
 python3 element_cache.py pull ~/.cache/buildstream "$base" \
   --plan-keys "$plan/plan-keys.txt" --graph-keys "$plan/graph-keys.txt" --missing missing.txt
-[ -s missing.txt ] && restore_the_stage_archives
+if [ -s missing.txt ]; then restore_the_stage_archives; fi
 ```
+
+If the download fails, there is no `plan-keys.txt`. The `pull` then warns and
+reports a missing key, so the job restores the stage archives.
 
 Do not put `element_keys` in an environment variable. Linux refuses a
 variable of 128 KiB, and the keys of about 1,100 elements are longer. When the
@@ -389,8 +393,10 @@ is not for a pull request, it can push the elements that the cache does not
 have yet. The next runs then find them.
 
 A remote can also lose an artifact after the plan. The final job then builds
-elements that are not in the plan. With `--graph-keys`, the final job pushes
-these too, and the `pull` of the next run gets them. Start `watch` before the
+elements that are not in the plan. The final job is in the caller's workflow,
+so bst-ci does not save these elements: the caller must add the step below.
+With `--graph-keys`, the final job pushes these elements too, and the `pull`
+of the next run gets them. Start `watch` before the
 build, not `push` after it. Then a final job that reaches its time limit
 keeps the elements that it completed. The job needs `packages: write`:
 
@@ -401,9 +407,11 @@ nohup python3 element_cache.py watch ~/.cache/buildstream "$base" \
   --state "$RUNNER_TEMP/element-cache.state" --stop-file "$RUNNER_TEMP/element-cache.stop" \
   > "$RUNNER_TEMP/element-cache.log" 2>&1 &
 watch_pid=$!
-# ... bst build ...
+status=0
+just bst build "$TARGET" || status=$?   # a failed build also keeps what it completed
 touch "$RUNNER_TEMP/element-cache.stop"
 wait "$watch_pid"   # in the same step; it makes one more pass for the last elements
+exit "$status"
 ```
 
 If the build and the end of the push are in different steps, do as the "Finish

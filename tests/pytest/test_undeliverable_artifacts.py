@@ -339,6 +339,20 @@ def test_pull_takes_graph_keys_on_the_command_line(tmp_path, monkeypatch):
     assert seen["graph_keys"] == {UNPLANNED}
 
 
+def test_a_pull_without_a_plan_file_reports_a_miss(tmp_path, monkeypatch, capsys):
+    # The download of the plan artifact failed. "Nothing is missing" would make
+    # the final job skip the stage archives and build everything itself.
+    monkeypatch.setattr(ec, "remote_tags", lambda base: {PLANNED})
+    missing = tmp_path / "missing"
+    argv = ["pull", str(tmp_path / "cache"), BASE, "--missing", str(missing), "--plan-keys"]
+    assert ec.main([*argv, str(tmp_path / "no-plan")]) == 0
+    assert missing.read_text().strip()
+    assert "::warning" in capsys.readouterr().out
+    # An empty plan is not a missing one.
+    assert ec.main([*argv, keys_file(tmp_path / "plan")]) == 0
+    assert missing.read_text() == ""
+
+
 # ── The size of element_keys ──
 
 # Linux: the longest single `NAME=value` string execve takes (MAX_ARG_STRLEN).
@@ -428,3 +442,66 @@ def test_the_plan_artifact_holds_the_key_files():
     assert multirunner["on"]["workflow_call"]["outputs"]["plan_artifact"]["value"] == (
         "${{ jobs.planning.outputs.plan_artifact }}"
     )
+
+
+def test_no_job_fails_when_the_plan_artifact_is_missing():
+    downloads = [
+        (name, job_name, step)
+        for name in ("multirunner-build.yml", "canary-final.yml")
+        for job_name, job in workflow(name)["jobs"].items()
+        for step in job["steps"]
+        if "plan_artifact" in step.get("with", {}).get("name", "")
+    ]
+    assert len(downloads) == 5
+    for name, job_name, step in downloads:
+        assert step.get("continue-on-error") == "true", f"{name}: {job_name}"
+
+
+# `python3` for the canary's restore step: logs the call, and `pull` leaves
+# $MISSING in the --missing file.
+FAKE_PYTHON = """#!/bin/bash
+echo "$*" >> "$CALLS"
+if [ "$2" = pull ]; then printf '%s' "$MISSING" > "${@: -1}"; fi
+"""
+
+
+@pytest.mark.parametrize(
+    ("plan_text", "missing", "pulls", "archives"),
+    [
+        (None, "", False, True),
+        ("", "", False, True),
+        (f"a.bst={PLANNED}\n", "", True, False),
+        (f"a.bst={PLANNED}\n", f"{PLANNED}\n", True, True),
+    ],
+    ids=["no plan artifact", "empty plan", "all pulled", "one missing"],
+)
+def test_the_canary_final_job_falls_back_to_the_stage_archives(
+    tmp_path, plan_text, missing, pulls, archives
+):
+    steps = workflow("canary-final.yml")["jobs"]["final"]["steps"]
+    restore = next(s for s in steps if s.get("name") == "Restore the pass's caches")
+    if plan_text is not None:
+        (tmp_path / "plan").mkdir()
+        (tmp_path / "plan" / "plan-keys.txt").write_text(plan_text)
+    fake = tmp_path / "bin" / "python3"
+    fake.parent.mkdir()
+    fake.write_text(FAKE_PYTHON)
+    fake.chmod(0o755)
+    calls = tmp_path / "calls"
+    env = {
+        "PATH": f"{fake.parent}:/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(tmp_path / "home"),
+        "RUNNER_TEMP": str(tmp_path),
+        "CALLS": str(calls),
+        "MISSING": missing,
+        "GITHUB_REPOSITORY": "o/r",
+        "IMAGE_NAME": "canary",
+        "CORE_TAG": "core-key",
+        "MATRIX_KEYS": '["chunk1"]',
+        "CACHE_KEYS": '{"chunk1": "chunk-key"}',
+    }
+    subprocess.run(["bash", "-e", "-c", restore["run"]], env=env, cwd=tmp_path, check=True)
+    log = calls.read_text()
+    assert ("element_cache.py pull" in log) is pulls
+    for ref in ("cache-canary-core:core-key", "cache-canary-chunk1:chunk-key"):
+        assert (f"cas_transport.py restore ghcr.io/o/r/{ref}" in log) is archives
