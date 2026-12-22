@@ -1,11 +1,9 @@
-"""Every job of multirunner-build.yml checks bst-ci out before it uses .bst-ci/.
+"""Every multirunner-build.yml job checks .bst-ci out before a step uses it.
 
-A runner starts with an empty workspace. The chunk jobs once ran
-.bst-ci/scripts/cas_transport.py in their cache check, before the checkout,
-and every chunk with a cache key failed (bst-ci#246).
+The chunk jobs once ran cas_transport.py in the cache check, ahead of the
+checkout, so every chunk with a cache key failed (#247).
 """
 
-import json
 from pathlib import Path
 
 import pytest
@@ -13,49 +11,49 @@ import yaml
 
 WORKFLOW = Path(__file__).resolve().parent.parent.parent / ".github" / "workflows" / "multirunner-build.yml"
 JOBS = yaml.safe_load(WORKFLOW.read_text())["jobs"]
-CHECKOUT = "Checkout bst-ci scripts"
+NOT_CACHED = "steps.cache_check.outputs.cache_hit != 'true'"
 
 
-def index_of(steps, name):
-    return next((i for i, step in enumerate(steps) if step.get("name") == name), None)
-
-
-def uses_scripts(step):
-    return step.get("name") != CHECKOUT and ".bst-ci/" in json.dumps(step)
+def checkouts(steps):
+    """(index of each workspace-root checkout, index of each .bst-ci checkout)."""
+    found = [
+        (i, step.get("with", {}).get("path"))
+        for i, step in enumerate(steps)
+        if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    return [i for i, path in found if path is None], [i for i, path in found if path == ".bst-ci"]
 
 
 @pytest.mark.parametrize("job", JOBS)
-def test_no_step_uses_bst_ci_before_its_checkout(job):
+def test_scripts_are_checked_out_before_use(job):
     steps = JOBS[job].get("steps", [])
-    users = [i for i, step in enumerate(steps) if uses_scripts(step)]
+    root, scripts = checkouts(steps)
+    users = [i for i, step in enumerate(steps) if ".bst-ci/" in yaml.safe_dump(step, width=10**6)]
     if not users:
         return
-    checkout = index_of(steps, CHECKOUT)
-    assert checkout is not None, f"{job} uses .bst-ci/ but never checks it out"
-    early = [steps[i].get("name") for i in users if i < checkout]
-    assert not early, f"{job}: {early} use .bst-ci/ before '{CHECKOUT}'"
-    # A checkout that can be skipped is no checkout for the steps after it.
-    assert "if" not in steps[checkout], f"{job}: '{CHECKOUT}' is conditional"
-
-
-@pytest.mark.parametrize("job", JOBS)
-def test_the_root_checkout_comes_before_the_bst_ci_checkout(job):
-    """A root actions/checkout cleans the workspace, .bst-ci included."""
-    steps = JOBS[job].get("steps", [])
-    checkout = index_of(steps, CHECKOUT)
-    if checkout is None:
-        return
-    late = [
-        step
-        for step in steps[checkout + 1 :]
-        if step.get("uses", "").startswith("actions/checkout@") and "path" not in step.get("with", {})
-    ]
-    assert not late, f"{job}: a root checkout after '{CHECKOUT}' deletes .bst-ci"
+    assert scripts, f"{job} uses .bst-ci/ but never checks it out"
+    early = [steps[i].get("name") for i in users if i < scripts[0]]
+    assert not early, f"{job} uses .bst-ci/ before its checkout: {early}"
+    assert "if" not in steps[scripts[0]], f"{job} can skip the .bst-ci checkout"
+    # A checkout into the workspace root removes untracked files, .bst-ci too.
+    assert all(i < scripts[0] for i in root), f"{job} checks the caller out after .bst-ci"
 
 
 @pytest.mark.parametrize("job", ["build_deps", "build_early"])
-def test_an_exact_hit_still_skips_the_disk_cleanup(job):
+def test_exact_key_hit_skips_the_slow_steps(job):
     steps = JOBS[job]["steps"]
-    cleanup = index_of(steps, "Free disk space")
-    assert index_of(steps, "Check GHCR for cached chunk") < cleanup
-    assert steps[cleanup]["if"] == "steps.cache_check.outputs.cache_hit != 'true'"
+    check = next(i for i, step in enumerate(steps) if step.get("id") == "cache_check")
+    slow = {
+        "Free disk space",
+        "Restore Core Cache",
+        "Restore Chunk Cache (fallback to latest)",
+        "Build Chunk",
+    }
+    gated = [
+        (i, step)
+        for i, step in enumerate(steps)
+        if step.get("name") in slow or "podman pull" in step.get("run", "")
+    ]
+    assert len(gated) == len(slow) + 1
+    for i, step in gated:
+        assert i > check and NOT_CACHED in step.get("if", ""), step
