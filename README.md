@@ -555,6 +555,30 @@ divide the build of one `bst` element across runners. A job waits forever in
 the queue if the caller repository has no runner with its label. Thus set a
 label only if you know that it resolves there.
 
+`core_runner_label` (default empty) sets `runs-on` for the core job only, on
+both architectures. The other jobs stay on `runner_label`. Use it to give the
+long core job a large machine, for example a RunsOn pool. On a self-hosted
+machine the core job:
+
+- does not run the disk cleanup;
+- sets `kernel.apparmor_restrict_unprivileged_userns=0`, which rootless podman
+  needs on an Ubuntu 24.04 image that is not from GitHub;
+- starts one BuildStream builder for each 4 CPUs. BuildStream uses a maximum
+  of 8 jobs for one element.
+
+The workflow uses `core_runner_label` only on `schedule`, `workflow_dispatch`,
+`merge_group` and a `push` to the default branch. On all other events, for
+example `pull_request`, core stays on `runner_label`. For the RunsOn pool in
+`tuna-os/ci`, a caller passes:
+
+```yaml
+      core_runner_label: ${{ inputs.runner == 'runs-on' && format('runs-on={0}/runner=bst-amd64', github.run_id) || '' }}
+```
+
+The job limit of 360 minutes and `core_budget_minutes`
+do not change. The core job pushes its full CAS archive to GHCR when it built
+something. A cloud provider can charge for that transfer (Tromso: 41 GB).
+
 ### Build plan report
 
 The plan job writes a report to the run summary and to the
