@@ -17,9 +17,16 @@ BuildStream's check asks only the remote's index. A remote can list an
 artifact after its storage evicted the content: `bst artifact show` then says
 "available", the pull finds a blob missing, and BuildStream builds the element
 in the job that needed it (bst-ci#239). So for a listed artifact this wrapper
-also asks the storage remotes for each blob that a pull fetches. That downloads
-the artifact proto and the directory listings, not the files. An artifact
-that cannot be pulled is "not cached", with the reason on stderr.
+also asks the storage remotes for the content that a pull fetches. It downloads
+the artifact proto and the directory listings, and asks with FindMissingBlobs
+for the rest. An artifact that cannot be pulled is "not cached", with the
+reason on stderr.
+
+The public BuildStream caches do not implement FindMissingBlobs (bst-ci#244).
+From such a remote the wrapper also downloads the metadata, public data and
+build logs of the artifact. If the remote serves all of that, the artifact is
+"available", but its file blobs are not checked: one warning per remote on
+stderr says so. File contents are never downloaded.
 
 BST_CI_QUERY_JOBS sets the pool size (default 16). 1, or a BuildStream
 without the method this replaces, keeps BuildStream's own loop.
@@ -31,6 +38,7 @@ Run it inside the bst2 container with the arguments you would give bst:
 
 import os
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 DEFAULT_JOBS = 16
@@ -103,17 +111,35 @@ def patch_artifact_cache():
         )
         return False
 
+    warned = set()
+    warned_lock = threading.Lock()
+
+    def warn_unchecked(remote):
+        """Say once per remote that its file blobs are not checked."""
+        with warned_lock:
+            if str(remote) in warned:
+                return
+            warned.add(str(remote))
+        print(
+            f"warning: {remote} does not implement FindMissingBlobs; file blobs were not checked, "
+            "so an artifact it lists as available can still fail to pull",
+            file=sys.stderr,
+        )
+
     def missing_blobs(cas, remote, proto_digest):
-        """Blobs of the artifact that `remote` lacks. Raises CASError or
-        grpc.RpcError when the proto or a directory cannot be fetched."""
+        """Blobs of the artifact that `remote` is known to lack. Raises
+        CASError or grpc.RpcError when content that is downloaded (the proto,
+        a directory, or the metadata of a remote without FindMissingBlobs)
+        cannot be fetched."""
         cas.fetch_blobs(remote, [proto_digest])
         artifact = artifact_pb2.Artifact()
         with cas.open(proto_digest, "rb") as f:
             artifact.ParseFromString(f.read())
-        needed = [artifact.low_diversity_meta, artifact.high_diversity_meta]
-        needed += [log.digest for log in artifact.logs]
+        metadata = [artifact.low_diversity_meta, artifact.high_diversity_meta]
+        metadata += [log.digest for log in artifact.logs]
         if artifact.HasField("public_data"):
-            needed.append(artifact.public_data)
+            metadata.append(artifact.public_data)
+        needed = list(metadata)
         if artifact.HasField("files"):
             request = local_cas_pb2.FetchTreeRequest()
             request.instance_name = remote.local_cas_instance_name
@@ -122,7 +148,15 @@ def patch_artifact_cache():
             cas._casd.get_local_cas().FetchTree(request)
             needed += cas.required_blobs_for_directory(artifact.files)
         unique = {digest.hash: digest for digest in needed if digest.hash}
-        return list(cas.missing_blobs(unique.values(), remote=remote))
+        try:
+            return list(cas.missing_blobs(unique.values(), remote=remote))
+        except grpc.RpcError as error:
+            if error.code() != grpc.StatusCode.UNIMPLEMENTED:
+                raise
+        # The remote cannot answer, which does not say that a blob is gone.
+        warn_unchecked(remote)
+        cas.fetch_blobs(remote, metadata)
+        return []
 
     def check_remotes_for_element(self, element):
         index_remotes, storage_remotes = self.get_remotes(element._get_project().name, False)

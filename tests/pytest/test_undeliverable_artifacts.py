@@ -35,7 +35,8 @@ class CASError(Exception):
 
 
 class RpcError(Exception):
-    pass
+    def code(self):
+        return self.args[0]
 
 
 class Digest(types.SimpleNamespace):
@@ -68,9 +69,13 @@ BLOBS = {"proto", "root", "payload", "public", "low", "high", "log"}
 
 
 class Remote:
-    def __init__(self, blobs=(), index=None, error=None):
+    def __init__(self, blobs=(), index=None, error=None, find_error=None, url="https://cache"):
         self.blobs, self.index, self.error = set(blobs), index, error
+        self.find_error, self.url = find_error, url
         self.local_cas_instance_name = self
+
+    def __str__(self):
+        return self.url
 
     def init(self):
         pass
@@ -89,9 +94,12 @@ class Cas:
     def fetch_blobs(self, remote, digests):
         if remote.error:
             raise remote.error
-        assert [x.hash for x in digests] == ["proto"], "only the artifact proto is downloaded"
-        if "proto" not in remote.blobs:
-            raise CASError("proto not found")
+        names = {x.hash for x in digests}
+        assert not names & {"root", "payload"}, "no file content is downloaded"
+        if names != {"proto"}:
+            assert remote.find_error, "only the artifact proto is downloaded"
+        if names - remote.blobs:
+            raise CASError(f"{names - remote.blobs} not found")
 
     def open(self, digest, mode):
         import contextlib
@@ -108,6 +116,8 @@ class Cas:
         yield d("payload")
 
     def missing_blobs(self, blobs, *, remote):
+        if remote.find_error:
+            raise remote.find_error
         return [b for b in blobs if b.hash not in remote.blobs]
 
 
@@ -124,7 +134,10 @@ def check(monkeypatch):
             self.root_digest = d("")
 
     for name, attributes in {
-        "grpc": {"RpcError": RpcError},
+        "grpc": {
+            "RpcError": RpcError,
+            "StatusCode": types.SimpleNamespace(UNIMPLEMENTED="UNIMPLEMENTED"),
+        },
         "buildstream": {},
         "buildstream._artifactcache": {
             "ArtifactCache": ArtifactCache,
@@ -187,6 +200,47 @@ def test_one_storage_remote_must_have_everything(check):
 
 def test_a_storage_error_counts_as_not_available(check):
     assert check([Remote(index=LISTED)], [Remote(BLOBS, error=RpcError("UNAVAILABLE"))]) is False
+
+
+def no_find(blobs=BLOBS, url="https://no-find"):
+    """A remote that serves blobs but answers 404 to FindMissingBlobs, as the
+    public BuildStream caches do (bst-ci#244)."""
+    return Remote(blobs, find_error=RpcError("UNIMPLEMENTED"), url=url)
+
+
+def test_a_remote_without_find_missing_blobs_is_available_with_one_warning(check, capsys):
+    # The file blobs cannot be asked for, so a missing one goes unnoticed.
+    for blobs in (BLOBS, BLOBS, BLOBS - {"payload"}):
+        assert check([Remote(index=LISTED)], [no_find(blobs)]) is True
+    assert check([Remote(index=LISTED)], [no_find(url="https://other")]) is True
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    assert len(lines) == 2, "one warning per remote, not per element"
+    assert "https://no-find" in lines[0] and "https://other" in lines[1]
+    assert all("file blobs were not checked" in line for line in lines)
+
+
+@pytest.mark.parametrize("evicted", sorted(BLOBS - {"payload"}))
+def test_a_remote_without_find_missing_blobs_must_serve_the_rest(check, capsys, evicted):
+    assert check([Remote(index=LISTED)], [no_find(BLOBS - {evicted})]) is False
+    assert "cannot be pulled" in capsys.readouterr().err
+
+
+def test_a_mix_of_remotes_with_and_without_find_missing_blobs(check, capsys):
+    index = [Remote(index=LISTED)]
+    lacks_file = Remote(BLOBS - {"payload"}, url="https://find")
+    assert check(index, [lacks_file, no_find()]) is True
+    assert check(index, [no_find(BLOBS - {"high"}), Remote(BLOBS)]) is True
+    assert "cannot be pulled" not in capsys.readouterr().err
+    assert check(index, [lacks_file, no_find(BLOBS - {"high"})]) is False
+    err = capsys.readouterr().err
+    assert "https://find: 1 blobs missing, first payload" in err and "https://no-find: " in err
+
+
+def test_another_find_missing_blobs_error_is_not_available(check):
+    remote = Remote(BLOBS, find_error=RpcError("UNAVAILABLE"))
+    assert check([Remote(index=LISTED)], [remote]) is False
 
 
 def test_an_unknown_buildstream_keeps_its_own_check(monkeypatch, capsys):
