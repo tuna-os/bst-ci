@@ -155,7 +155,9 @@ elements they pass Linux's 128 KiB limit for one variable (#239).
 `Stream._resolve_cached_remotely` (parallel checks) and
 `ArtifactCache.check_remotes_for_element`, which asks only a remote's index.
 The replacement also asks the storage for the content, as
-`ArtifactCache.pull` in BuildStream 2.7 needs it (#239). Check both again when
+`ArtifactCache.pull` in BuildStream 2.7 needs it (#239). The public caches
+answer UNIMPLEMENTED to `FindMissingBlobs`; that is no proof of missing
+content, so their file blobs stay unchecked (#244). Check both again when
 the bst2 image moves to a new BuildStream minor version.
 
 `canary.yml` (#186) is the integration test that this repository can run

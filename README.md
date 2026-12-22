@@ -136,11 +136,18 @@ serially if its remote cache is unavailable.
 A remote can list an artifact after its storage deleted the content. The pull
 then fails, and BuildStream builds the element in the job that needs it. That
 job can be `build_final`. Thus the query also asks the storage of the remote
-for each blob that a pull fetches. It downloads the artifact proto and the
+for the content that a pull fetches. It downloads the artifact proto and the
 directory listings, but no files. An element that a remote cannot deliver
 stays in the plan. The log of the `Generate Build Matrix` step names it
 ("is listed but cannot be pulled"). `prune_public_cached` and
 `estimate-build.yml` use the same query.
+
+The query can check file blobs only on a remote that implements
+`FindMissingBlobs`. The public BuildStream caches do not. For such a remote,
+the query downloads the metadata, public data and build logs too. If the
+remote serves them, the element counts as available, and one warning for each
+remote says "file blobs were not checked". If only file blobs are gone, the
+pull can still fail, and the job that needs the element builds it.
 
 BuildStream asks the remote caches about one element at a time. On Ohio's
 1,206 elements with three remotes, that takes about 17 minutes. So both
