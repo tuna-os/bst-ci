@@ -28,6 +28,10 @@ on:
       core_tag:
         required: true
         type: string
+      cache_tag:
+        description: "The run's cache scope: `latest` on the default branch, ref-<hash> elsewhere"
+        required: true
+        type: string
       plan_artifact:
         required: true
         type: string
@@ -60,6 +64,7 @@ jobs:
       MATRIX_KEYS: ${{ inputs.matrix_keys }}
       CACHE_KEYS: ${{ inputs.cache_keys }}
       CORE_TAG: ${{ inputs.core_tag }}
+      CACHE_TAG: ${{ inputs.cache_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -107,10 +112,19 @@ jobs:
           python3 scripts/cas_transport.py restore "${base}-core:${CORE_TAG}" "$cache"
           for chunk in $(jq -r '.[]' <<<"$MATRIX_KEYS"); do
             key=$(jq -r --arg c "$chunk" '.[$c] // empty' <<<"$CACHE_KEYS")
-            ref="${base}-${chunk}:latest"
-            if [ -n "$key" ] && python3 scripts/cas_transport.py exists "${base}-${chunk}:${key}"; then
-              ref="${base}-${chunk}:${key}"
+            # A branch run pushes under its own scope, never to `latest`.
+            tags=(latest)
+            if [ -n "$key" ]; then tags=("$key" latest); fi
+            if [ "$CACHE_TAG" != latest ]; then
+              if [ -n "$key" ]; then tags=("$CACHE_TAG-$key" "$CACHE_TAG" "${tags[@]}"); else tags=("$CACHE_TAG" "${tags[@]}"); fi
             fi
+            ref="${base}-${chunk}:latest"
+            for tag in "${tags[@]}"; do
+              if python3 scripts/cas_transport.py exists "${base}-${chunk}:${tag}"; then
+                ref="${base}-${chunk}:${tag}"
+                break
+              fi
+            done
             python3 scripts/cas_transport.py restore "$ref" "$cache"
           done
 
