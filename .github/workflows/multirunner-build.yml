@@ -1219,9 +1219,10 @@ jobs:
       OVERFLOW_NEEDED: ${{ needs.build_core_overflow.result == 'success' && join(fromJson(needs.planning.outputs.overflow_keys), ' ') || '' }}
     name: Build ${{ matrix.chunk }}
     steps:
-      # Setup ORAS, Login and the cache check come first: an exact-key hit
-      # ends the job there. "Free disk space" alone took about 4 of the 5
-      # minutes of a no-op chunk (bst-ci#142, section 4.1).
+      # Setup ORAS, Login, the two checkouts (the cache check runs a bst-ci
+      # script) and the cache check come first: an exact-key hit ends the job
+      # there. "Free disk space" alone took about 4 of the 5 minutes of a
+      # no-op chunk (bst-ci#142, section 4.1).
       - name: Setup ORAS
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128  # v2.0.4
 
@@ -1229,6 +1230,22 @@ jobs:
         run: echo "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # scripts/cas_transport.py, at the revision of this workflow (the
+      # planning job validated it). The cache check and the restore steps
+      # below run it. Keep it after the root checkout, which cleans the
+      # workspace.
+      - name: Checkout bst-ci scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: tuna-os/bst-ci
+          ref: ${{ job.workflow_sha }}
+          path: .bst-ci
+          persist-credentials: false
 
       - name: Check GHCR for cached chunk
         id: cache_check
@@ -1246,22 +1263,6 @@ jobs:
         uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6  # v2.0.0
         with:
           tool-cache: true
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        if: steps.cache_check.outputs.cache_hit != 'true'
-        with:
-          persist-credentials: false
-
-      # scripts/cas_transport.py, at the revision of this workflow (the
-      # planning job validated it). The restore steps below run it.
-      - name: Checkout bst-ci scripts
-        if: steps.cache_check.outputs.cache_hit != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          repository: tuna-os/bst-ci
-          ref: ${{ job.workflow_sha }}
-          path: .bst-ci
-          persist-credentials: false
 
       - if: steps.cache_check.outputs.cache_hit != 'true'
         run: podman pull "$BST2_IMAGE"
@@ -1554,9 +1555,10 @@ jobs:
       OVERFLOW_NEEDED: ''
     name: Build ${{ matrix.chunk }}
     steps:
-      # Setup ORAS, Login and the cache check come first: an exact-key hit
-      # ends the job there. "Free disk space" alone took about 4 of the 5
-      # minutes of a no-op chunk (bst-ci#142, section 4.1).
+      # Setup ORAS, Login, the two checkouts (the cache check runs a bst-ci
+      # script) and the cache check come first: an exact-key hit ends the job
+      # there. "Free disk space" alone took about 4 of the 5 minutes of a
+      # no-op chunk (bst-ci#142, section 4.1).
       - name: Setup ORAS
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128  # v2.0.4
 
@@ -1564,6 +1566,22 @@ jobs:
         run: echo "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # scripts/cas_transport.py, at the revision of this workflow (the
+      # planning job validated it). The cache check and the restore steps
+      # below run it. Keep it after the root checkout, which cleans the
+      # workspace.
+      - name: Checkout bst-ci scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: tuna-os/bst-ci
+          ref: ${{ job.workflow_sha }}
+          path: .bst-ci
+          persist-credentials: false
 
       - name: Check GHCR for cached chunk
         id: cache_check
@@ -1581,22 +1599,6 @@ jobs:
         uses: lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6  # v2.0.0
         with:
           tool-cache: true
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        if: steps.cache_check.outputs.cache_hit != 'true'
-        with:
-          persist-credentials: false
-
-      # scripts/cas_transport.py, at the revision of this workflow (the
-      # planning job validated it). The restore steps below run it.
-      - name: Checkout bst-ci scripts
-        if: steps.cache_check.outputs.cache_hit != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          repository: tuna-os/bst-ci
-          ref: ${{ job.workflow_sha }}
-          path: .bst-ci
-          persist-credentials: false
 
       - if: steps.cache_check.outputs.cache_hit != 'true'
         run: podman pull "$BST2_IMAGE"

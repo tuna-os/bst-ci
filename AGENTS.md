@@ -106,8 +106,9 @@ push retry policy. `tests/pytest/test_cas_transport.py` covers it offline
 with stub `oras`, `podman` and `zstd`, and with a loopback HTTP registry for
 the blob download. Every CAS step of `multirunner-build.yml`'s build jobs
 calls `cas_transport.py`; the jobs check the script out at
-`job.workflow_sha` into `.bst-ci/`. They call `ref` for the GHCR reference
-(`planning` computes `cache_refs` with it for `cache_check`), `exists`,
+`job.workflow_sha` into `.bst-ci/`. No step may use `.bst-ci/` before that
+checkout (`tests/pytest/test_scripts_checkout_order.py`, #246). They call
+`ref` for the GHCR reference (also in the chunk jobs' `cache_check`), `exists`,
 `restore`, `stop-builders`, `archive` (and `snapshot` when
 `delta_chunk_archives` is set) and `push`. Put a change to the reference
 format, the archive excludes or the push in the script only. Call `ref`
