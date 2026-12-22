@@ -1,0 +1,90 @@
+name: Check that builds still succeed (reusable)
+
+# The multirunner build retries and converges: budgets are soft and a partial
+# CAS is kept. So a pipeline that never publishes looks the same as one that
+# is still converging, and no single run says so. brussels published nothing
+# for seven weeks before a person noticed. This checks the outcome instead: if
+# the caller's build workflow has no successful run on the branch in
+# `stale_hours`, it opens an issue in the caller's repository, and comments on
+# that issue once for each later check. It closes the issue after the next
+# success.
+#
+# Caller example:
+#
+#   on:
+#     schedule:
+#       - cron: '20 9 * * *'
+#   jobs:
+#     check:
+#       uses: tuna-os/bst-ci/.github/workflows/staleness-check.yml@<sha> # main
+#       permissions:
+#         actions: read
+#         issues: write
+#       with:
+#         build_workflow: build-multirunner.yml
+
+on:
+  workflow_call:
+    inputs:
+      build_workflow:
+        description: 'File name of the build workflow to watch (e.g. "build-multirunner.yml")'
+        required: true
+        type: string
+      branch:
+        description: 'Branch whose runs count. Empty means the default branch of the caller.'
+        required: false
+        type: string
+        default: ''
+      stale_hours:
+        description: 'Report a build when its last success is at least this many hours old'
+        required: false
+        type: number
+        default: 48
+
+permissions: {}
+
+jobs:
+  check:
+    name: check ${{ inputs.build_workflow }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      actions: read # list the build runs
+      issues: write # open, update and close the alert
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      WORKFLOW: ${{ inputs.build_workflow }}
+      BRANCH: ${{ inputs.branch || github.event.repository.default_branch }}
+      STALE_HOURS: ${{ inputs.stale_hours }}
+      TITLE: 'Stale build: no successful ${{ inputs.build_workflow }} run'
+    steps:
+      - name: Compare the last success with the limit
+        run: |
+          set -euo pipefail
+          last=$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" --status success \
+            --limit 1 --json updatedAt --jq '.[0].updatedAt // empty')
+          # An exact title match: the search only narrows the list.
+          issue=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number,title \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+
+          stale=true
+          age="never"
+          if [ -n "$last" ]; then
+            hours=$(( ($(date -u +%s) - $(date -u -d "$last" +%s)) / 3600 ))
+            age="${hours}h ago (${last})"
+            if [ "$hours" -lt "$STALE_HOURS" ]; then stale=false; fi
+          fi
+          echo "Last success of ${WORKFLOW} on ${BRANCH}: ${age}. Stale: ${stale}." | tee -a "$GITHUB_STEP_SUMMARY"
+
+          if [ "$stale" = true ]; then
+            body="\`${WORKFLOW}\` has no successful run on \`${BRANCH}\` in the last ${STALE_HOURS} hours. Last success: ${age}."
+            body+=$'\n\n'"The [staleness check](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) closes this issue after the next success."
+            if [ -n "$issue" ]; then
+              gh issue comment "$issue" --body "$body"
+            else
+              gh issue create --title "$TITLE" --body "$body"
+            fi
+          elif [ -n "$issue" ]; then
+            gh issue close "$issue" --comment "The build succeeds again. Last success: ${age}."
+          fi
