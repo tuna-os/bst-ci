@@ -264,6 +264,22 @@ on:
         required: false
         type: string
         default: 'ubuntu-24.04-arm'
+      core_runner_label:
+        description: >-
+          runs-on label for build_core alone, on either arch; the planning,
+          overflow and chunk jobs keep runner_label. Empty (the default) keeps
+          core there too. Core is the one long serial job, so it can use a
+          bigger machine without the chunks taking one each. On a self-hosted
+          machine (RunsOn included) core skips the disk cleanup, allows
+          unprivileged user namespaces and starts one BuildStream builder per
+          4 CPUs. Used only on trusted events: schedule, workflow_dispatch,
+          merge_group and a push to the default branch. On any other event,
+          pull_request and pull_request_target included, core runs on
+          runner_label. The same rule as runner_label: a label that does not
+          resolve queues forever.
+        required: false
+        type: string
+        default: ''
       arch:
         description: 'Target architecture ("x86_64" or "aarch64"). x86_64 caches are unsuffixed for backward compatibility with existing GHCR cache tags; aarch64 gets an -aarch64 suffix so the two never collide.'
         required: false
@@ -711,16 +727,23 @@ jobs:
   # ── Phase 2: Core (bootstrap) elements ──────────────────────────────
   build_core:
     # ⚠️ Was a 32-core build-amd64 runner. Now 2-core GitHub-hosted by
-    # default — see the runner_label input for moving this onto a larger
-    # fleet, which is the only lever that shortens a single expensive
-    # element (LLVM and WebKit each cost hours here at 2 cores).
+    # default — see the core_runner_label input for moving this job onto a
+    # larger machine (runner_label moves every job), which is the only lever
+    # that shortens a single expensive element (LLVM and WebKit each cost
+    # hours here at 2 cores).
     #
     # This job doubles as the *shared* cache-warming job: whatever it builds
     # lands in the core CAS that every chunk restores, so an element built
     # here is built once instead of once per chunk. See extra_core_targets.
     needs: planning
     if: needs.planning.outputs.core_targets != '' && needs.planning.outputs.core_cached != 'true'
-    runs-on: ${{ inputs.arch == 'aarch64' && inputs.runner_label_aarch64 || inputs.runner_label }}
+    # Only trusted events reach core_runner_label (tuna-os/ci decision 0004).
+    # An allowlist, so an event nobody thought of stays on the hosted runner.
+    runs-on: >-
+      ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group'
+      || github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+      && inputs.core_runner_label
+      || inputs.arch == 'aarch64' && inputs.runner_label_aarch64 || inputs.runner_label }}
     timeout-minutes: 360
     permissions:
       contents: read
@@ -731,9 +754,32 @@ jobs:
       TARGETS: ${{ needs.planning.outputs.core_targets }}
       CACHE_TAG: ${{ needs.planning.outputs.cache_tag }}
     steps:
+      # A machine chosen with core_runner_label brings its own disk; there the
+      # cleanup only costs minutes.
       - name: Free disk space
+        if: inputs.core_runner_label == '' || runner.environment == 'github-hosted'
         uses: ublue-os/remove-unwanted-software@v9
         continue-on-error: true
+
+      # GitHub's images set the sysctl to 0. Other Ubuntu 24.04 images keep
+      # the default of 1, and rootless podman then dies at its first clone().
+      # buildstream-ci.conf asks for one builder, and BuildStream stops at 8
+      # jobs per element, so a 16-CPU machine would stand half idle. One
+      # builder per 4 CPUs is the ratio of the hosted runner.
+      - name: Prepare the custom core runner
+        id: custom_runner
+        if: inputs.core_runner_label != '' && runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
+          [ -e /dev/fuse ] || sudo modprobe fuse
+          cpus=$(nproc)
+          builders=$((cpus / 4))
+          if [ "$builders" -lt 1 ]; then builders=1; fi
+          echo "core runner: $cpus CPUs, $builders BuildStream builders"
+          free -g
+          df -h "$HOME" "$GITHUB_WORKSPACE"
+          echo "bst_flags=--builders $builders" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v7.0.1
         with:
@@ -824,7 +870,7 @@ jobs:
       - name: Build Core
         id: build
         env:
-          BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf
+          BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf ${{ steps.custom_runner.outputs.bst_flags }}
         run: |
           mkdir -p logs
           # Bounded well inside the job timeout so the CAS push below always
