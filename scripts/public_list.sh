@@ -19,15 +19,24 @@ scratch="$tmp/empty-cas"
 mkdir -p "$scratch"
 arch_opt=()
 if [ -n "${BST_ARCH:-}" ]; then arch_opt=(-o arch "$BST_ARCH"); fi
+bst2() {
+  podman run --rm --privileged --device /dev/fuse \
+    --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
+    -v "$GITHUB_WORKSPACE:/src:rw" \
+    -v "$scratch:/root/.cache/buildstream:rw" -w /src "$BST2_IMAGE" "$@"
+}
+bst_flags=(--no-interactive --config /src/buildstream-ci.conf "${arch_opt[@]}")
+# `bst artifact show` prints only "<state> <element>" and has no --format.
+# `bst show` gives the key of each element; join the two on the name.
 # shellcheck disable=SC2086  # target lists are space-separated element names
-podman run --rm --privileged --device /dev/fuse \
-  --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
-  -v "$GITHUB_WORKSPACE:/src:rw" \
-  -v "$scratch:/root/.cache/buildstream:rw" -w /src "$BST2_IMAGE" \
-  python3 /src/.bst-ci/scripts/bst_parallel_query.py \
-    --no-interactive --config /src/buildstream-ci.conf "${arch_opt[@]}" \
-    artifact show --deps all --format '%{state} %{full-name} %{full-key}' \
-    $TARGETS ${EXTRA_CORE_TARGETS:-} > "$tmp/public-show.txt"
+bst2 python3 /src/.bst-ci/scripts/bst_parallel_query.py "${bst_flags[@]}" \
+  artifact show --deps all $TARGETS ${EXTRA_CORE_TARGETS:-} > "$tmp/public-availability.txt"
+# shellcheck disable=SC2086
+bst2 bst "${bst_flags[@]}" \
+  show --deps all --format '%{name} %{full-key}' $TARGETS ${EXTRA_CORE_TARGETS:-} > "$tmp/public-keys.txt"
+awk 'FILENAME == ARGV[1] { if (NF == 2) key[$1] = $2; next }
+     $1 == "available" && ($2 in key) { print $1, $2, key[$2] }' \
+  "$tmp/public-keys.txt" "$tmp/public-availability.txt" > "$tmp/public-show.txt"
 python3 .bst-ci/scripts/element_cache.py public-refs "$cache" "$tmp/public-show.txt" "$tmp/public-refs.txt"
 refs_count=$(wc -l < "$tmp/public-refs.txt" | tr -d ' ')
 echo "public refs: $refs_count" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

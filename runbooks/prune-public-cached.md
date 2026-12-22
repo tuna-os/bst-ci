@@ -33,7 +33,8 @@ python3 scripts/element_cache.py public-objects <cache_dir> <public_refs_file> <
 When true, `build_core`, `build_deps` and `build_early` run
 `scripts/public_list.sh` before their CAS archive step. It queries the
 remotes in the caller's `buildstream-ci.conf` with an empty cache
-(`bst artifact show`), maps the `available` keys to local refs
+(`bst artifact show`), takes the element keys from `bst show`, maps the keys
+of the `available` elements to local refs
 (`element_cache.py public-refs`), and writes the object list
 (`element_cache.py public-objects`). The archive then gets `--base-list`;
 chunk archives join it with core's list when `delta_chunk_archives` is on.
@@ -102,3 +103,6 @@ Post both tables on #152. Default-on is decided from those numbers.
 Drop `prune_public_cached: true` from the caller. The input defaults to false
 and the archive step then runs as before. Archives already on GHCR that were
 pruned stay valid: BuildStream treats a missing blob as not cached and pulls it.
+- Until December 2026 the list step passed `--format` to `bst artifact show`,
+  which has no such option in BuildStream 2.7 or 2.8. Every run with the input
+  on failed in that step, so there are no results from before the fix.
