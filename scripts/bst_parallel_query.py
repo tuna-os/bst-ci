@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run `bst`, but ask the artifact remotes about elements in parallel.
+"""Run `bst`, but ask the artifact remotes about elements in parallel, and
+count an artifact as available only when its content can be pulled.
 
 `bst artifact show` checks the remote caches for each element that is not
 cached locally, one element at a time (Stream._resolve_cached_remotely in
@@ -9,8 +10,16 @@ the planning job of a 1,200-element image spends about 17 minutes there.
 This wrapper swaps that loop for a thread pool and then runs the usual `bst`
 command line. Each element is still checked by BuildStream's own
 Element._cached_remotely(): the gRPC channels it uses are thread-safe and
-Remote.init() takes a lock, so the only change is how many checks are in
+Remote.init() takes a lock, so the loop changes only how many checks are in
 flight. Output and exit status are those of `bst`.
+
+BuildStream's check asks only the remote's index. A remote can list an
+artifact after its storage evicted the content: `bst artifact show` then says
+"available", the pull finds a blob missing, and BuildStream builds the element
+in the job that needed it (bst-ci#239). So for a listed artifact this wrapper
+also asks the storage remotes for each blob that a pull fetches. That downloads
+the artifact proto and the directory listings, not the files. An artifact
+that cannot be pulled is "not cached", with the reason on stderr.
 
 BST_CI_QUERY_JOBS sets the pool size (default 16). 1, or a BuildStream
 without the method this replaces, keeps BuildStream's own loop.
@@ -74,9 +83,80 @@ def patch_stream(jobs):
     return True
 
 
+def patch_artifact_cache():
+    """Make BuildStream's remote check confirm the content as well. Returns
+    whether it did: a BuildStream without the parts it uses is left alone.
+
+    Follows ArtifactCache.pull and _pull_artifact_storage (BuildStream 2.7):
+    the first index that lists the artifact names its proto, and one storage
+    remote must then have everything."""
+    try:
+        import grpc
+        from buildstream._artifactcache import REMOTE_ASSET_ARTIFACT_URN_TEMPLATE, ArtifactCache
+        from buildstream._exceptions import CASError
+        from buildstream._protos.build.buildgrid import local_cas_pb2
+        from buildstream._protos.buildstream.v2 import artifact_pb2
+    except ImportError as error:
+        print(
+            f"bst_parallel_query: cannot check artifact content ({error}); asking the remotes' index only",
+            file=sys.stderr,
+        )
+        return False
+
+    def missing_blobs(cas, remote, proto_digest):
+        """Blobs of the artifact that `remote` lacks. Raises CASError or
+        grpc.RpcError when the proto or a directory cannot be fetched."""
+        cas.fetch_blobs(remote, [proto_digest])
+        artifact = artifact_pb2.Artifact()
+        with cas.open(proto_digest, "rb") as f:
+            artifact.ParseFromString(f.read())
+        needed = [artifact.low_diversity_meta, artifact.high_diversity_meta]
+        needed += [log.digest for log in artifact.logs]
+        if artifact.HasField("public_data"):
+            needed.append(artifact.public_data)
+        if artifact.HasField("files"):
+            request = local_cas_pb2.FetchTreeRequest()
+            request.instance_name = remote.local_cas_instance_name
+            request.root_digest.CopyFrom(artifact.files)
+            request.fetch_file_blobs = False
+            cas._casd.get_local_cas().FetchTree(request)
+            needed += cas.required_blobs_for_directory(artifact.files)
+        unique = {digest.hash: digest for digest in needed if digest.hash}
+        return list(cas.missing_blobs(unique.values(), remote=remote))
+
+    def check_remotes_for_element(self, element):
+        index_remotes, storage_remotes = self.get_remotes(element._get_project().name, False)
+        uri = REMOTE_ASSET_ARTIFACT_URN_TEMPLATE.format(element.get_artifact_name())
+        for remote in index_remotes:
+            remote.init()
+            response = remote.fetch_blob([uri])
+            if response:
+                break
+        else:
+            return False
+        reasons = []
+        for remote in storage_remotes:
+            try:
+                remote.init()
+                missing = missing_blobs(self.cas, remote, response.blob_digest)
+            except (CASError, grpc.RpcError) as error:
+                reasons.append(f"{remote}: {error}")
+                continue
+            if not missing:
+                return True
+            reasons.append(f"{remote}: {len(missing)} blobs missing, first {missing[0].hash}")
+        why = "; ".join(reasons) or "no storage remote"
+        print(f"{element._get_full_name()} is listed but cannot be pulled: {why}", file=sys.stderr)
+        return False
+
+    ArtifactCache.check_remotes_for_element = check_remotes_for_element
+    return True
+
+
 def main():
     from buildstream._frontend import cli
 
+    patch_artifact_cache()
     patch_stream(query_jobs())
     sys.argv[0] = "bst"
     return cli()

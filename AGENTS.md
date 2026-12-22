@@ -145,8 +145,18 @@ reads BuildStream's artifact protos with its own wire-format reader (no
 protobuf module in the runner's Python). The fields it needs are the ones
 `Artifact.query_cache` checks in BuildStream 2.7; check them again when the
 bst2 image moves to a new BuildStream minor version. It pushes only keys in
-the plan (`plan-keys.txt` from ci-build-matrix.py) and never on
-`pull_request` runs.
+the plan (`plan-keys.txt` from ci-build-matrix.py), plus unplanned elements of
+the graph (`graph-keys.txt`) that the job itself built, and never on
+`pull_request` runs. Jobs read those files from the `plan-report` artifact
+(`plan_artifact` output). Do not pass the keys through `env:`: at about 1,100
+elements they pass Linux's 128 KiB limit for one variable (#239).
+
+`scripts/bst_parallel_query.py` replaces two BuildStream internals:
+`Stream._resolve_cached_remotely` (parallel checks) and
+`ArtifactCache.check_remotes_for_element`, which asks only a remote's index.
+The replacement also asks the storage for the content, as
+`ArtifactCache.pull` in BuildStream 2.7 needs it (#239). Check both again when
+the bst2 image moves to a new BuildStream minor version.
 
 `canary.yml` (#186) is the integration test that this repository can run
 itself. Its project is `tests/canary`, but `project.conf`,

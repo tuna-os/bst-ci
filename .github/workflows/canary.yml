@@ -96,7 +96,7 @@ jobs:
       matrix_keys: ${{ needs.pass1.outputs.matrix_keys }}
       cache_keys: ${{ needs.pass1.outputs.cache_keys }}
       core_tag: ${{ needs.pass1.outputs.core_tag || 'latest' }}
-      element_keys: ${{ needs.pass1.outputs.element_keys }}
+      plan_artifact: ${{ needs.pass1.outputs.plan_artifact }}
 
   pass2:
     needs: final1
@@ -125,7 +125,7 @@ jobs:
       matrix_keys: ${{ needs.pass2.outputs.matrix_keys }}
       cache_keys: ${{ needs.pass2.outputs.cache_keys }}
       core_tag: ${{ needs.pass2.outputs.core_tag || 'latest' }}
-      element_keys: ${{ needs.pass2.outputs.element_keys }}
+      plan_artifact: ${{ needs.pass2.outputs.plan_artifact }}
 
   pass3:
     needs: final2
@@ -154,7 +154,7 @@ jobs:
       matrix_keys: ${{ needs.pass3.outputs.matrix_keys }}
       cache_keys: ${{ needs.pass3.outputs.cache_keys }}
       core_tag: ${{ needs.pass3.outputs.core_tag || 'latest' }}
-      element_keys: ${{ needs.pass3.outputs.element_keys }}
+      plan_artifact: ${{ needs.pass3.outputs.plan_artifact }}
 
   verify:
     needs: [final1, final2, final3]
