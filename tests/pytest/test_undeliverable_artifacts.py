@@ -529,8 +529,11 @@ if [ "$2" = pull ]; then printf '%s' "$MISSING" > "${@: -1}"; fi
     ],
     ids=["no plan artifact", "empty plan", "all pulled", "one missing"],
 )
+@pytest.mark.parametrize(
+    ("cache_tag", "chunk_tag"), [("latest", "chunk-key"), ("ref-0123", "ref-0123-chunk-key")]
+)
 def test_the_canary_final_job_falls_back_to_the_stage_archives(
-    tmp_path, plan_text, missing, pulls, archives
+    tmp_path, plan_text, missing, pulls, archives, cache_tag, chunk_tag
 ):
     steps = workflow("canary-final.yml")["jobs"]["final"]["steps"]
     restore = next(s for s in steps if s.get("name") == "Restore the pass's caches")
@@ -551,11 +554,12 @@ def test_the_canary_final_job_falls_back_to_the_stage_archives(
         "GITHUB_REPOSITORY": "o/r",
         "IMAGE_NAME": "canary",
         "CORE_TAG": "core-key",
+        "CACHE_TAG": cache_tag,
         "MATRIX_KEYS": '["chunk1"]',
         "CACHE_KEYS": '{"chunk1": "chunk-key"}',
     }
     subprocess.run(["bash", "-e", "-c", restore["run"]], env=env, cwd=tmp_path, check=True)
     log = calls.read_text()
     assert ("element_cache.py pull" in log) is pulls
-    for ref in ("cache-canary-core:core-key", "cache-canary-chunk1:chunk-key"):
+    for ref in ("cache-canary-core:core-key", f"cache-canary-chunk1:{chunk_tag}"):
         assert (f"cas_transport.py restore ghcr.io/o/r/{ref}" in log) is archives
