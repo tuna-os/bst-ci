@@ -172,7 +172,8 @@ jobs:
             -v "$GITHUB_WORKSPACE:/src:rw" \
             -v "$HOME/.cache/buildstream:/root/.cache/buildstream:rw" \
             -w /src "$BST2_IMAGE" python3 /src/.bst-ci/scripts/bst_parallel_query.py \
-            --no-interactive "${config[@]}" artifact show --deps all "$BST_TARGET" > estimate/artifacts.txt
+            --no-interactive "${config[@]}" artifact show --deps all "$BST_TARGET" \
+            > estimate/artifacts.txt 2> >(tee estimate/query.log >&2)
 
       - name: Read build logs of recent runs
         if: inputs.history_workflow != ''
@@ -223,7 +224,7 @@ jobs:
           rc=0
           python3 -I .bst-ci/scripts/alignment_check.py \
             --show estimate/show.txt --artifacts estimate/artifacts.txt --times "$times" \
-            --allow "$ALIGNMENT_ALLOW" --fatal \
+            --query-log estimate/query.log --allow "$ALIGNMENT_ALLOW" --fatal \
             --markdown estimate/alignment.md --json estimate/alignment.json > /dev/null || rc=$?
           if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
             echo "::warning::alignment check could not run (exit $rc)"
