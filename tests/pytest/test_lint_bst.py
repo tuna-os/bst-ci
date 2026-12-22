@@ -3,6 +3,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import lint_bst  # noqa: E402
@@ -257,3 +259,54 @@ def test_main_check_new_non_dict(tmp_path, monkeypatch, capsys):
     assert "invalid YAML" in stdout
 
 
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"kind: [a, b]\n", "`kind:` is not a string"),
+        (b"kind: manual\ndepends:\n  - 5\n", "`depends:` entry 5 is not"),
+        (b"kind: manual\nbuild-depends:\n  - filename: 5\n", "`build-depends:` entry"),
+        (b"kind: manual\ndepends:\n  - filename: [a.bst, 5]\n", "`depends:` entry"),
+        (b"kind: manual\ndepends:\n  - type: build\n", "`depends:` entry"),
+        (b"kind: manual\ndepends: foo.bst\n", "`depends:` is not a list"),
+        (b"kind: manual\nruntime-depends: 5\n", "`runtime-depends:` is not a list"),
+        (b"kind: manual\ndepends:\n  (>): foo.bst\n", "`depends:` is not a list"),
+        (b"kind: manual\ndescription: \xff\xfe\n", "invalid YAML"),
+        (b"kind: manual\ndate: 2026-99-99\n", "invalid YAML"),
+    ],
+)
+def test_main_reports_malformed_element(tmp_path, monkeypatch, capsys, content, message):
+    bad_file = tmp_path / "bad.bst"
+    bad_file.write_bytes(content)
+    # --check-new also runs extract_junction_deps on the malformed file.
+    monkeypatch.setattr(sys, "argv", ["lint_bst.py", str(tmp_path), "--check-new", str(bad_file)])
+    assert lint_bst.main() == 1
+    errors = [line for line in capsys.readouterr().out.splitlines() if line.startswith("ERROR: ")]
+    assert len(errors) == 1
+    assert errors[0].startswith(f"ERROR: {bad_file}: ")
+    assert message in errors[0]
+
+
+def test_main_reports_unreadable_path(tmp_path, monkeypatch, capsys):
+    (tmp_path / "dir.bst").mkdir()
+    monkeypatch.setattr(sys, "argv", ["lint_bst.py", str(tmp_path)])
+    assert lint_bst.main() == 1
+    assert f"ERROR: {tmp_path / 'dir.bst'}: invalid YAML" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "depends",
+    [
+        "depends:\n",
+        "depends: []\n",
+        "depends:\n- foo.bst\n- filename: bar.bst\n",
+        # BuildStream accepts a list of names, and list composition directives.
+        "depends:\n- filename:\n  - foo.bst\n  - bar.bst\n",
+        "depends:\n  (>):\n  - foo.bst\n",
+    ],
+)
+def test_valid_dependency_forms_have_no_findings(tmp_path, depends):
+    path = write(tmp_path, "foo.bst", "kind: manual\n" + depends)
+    errors, warnings = [], []
+    lint_bst.lint_file(path, lint_bst.load_yaml(path), errors, warnings)
+    assert errors == []
+    assert warnings == []
