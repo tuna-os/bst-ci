@@ -10,7 +10,7 @@ REPO = Path(__file__).resolve().parent.parent.parent
 SCRIPT = REPO / "scripts" / "public_list.sh"
 
 
-def run_public_list(tmp_path, show_output="", *, has_conf=True, podman_rc=0, stale_list=False):
+def run_public_list(tmp_path, availability="", keys="", *, has_conf=True, podman_rc=0, stale_list=False):
     home = tmp_path / "home"
     cache = home / ".cache" / "buildstream"
     cache.mkdir(parents=True, exist_ok=True)
@@ -29,15 +29,22 @@ def run_public_list(tmp_path, show_output="", *, has_conf=True, podman_rc=0, sta
         (ws / "buildstream-ci.conf").write_text("projects: {}\n")
 
     summary = tmp_path / "step_summary.txt"
-    show_stub = tmp_path / "stub_show.txt"
-    show_stub.write_text(show_output)
+    availability_stub = tmp_path / "stub_availability.txt"
+    availability_stub.write_text(availability)
+    keys_stub = tmp_path / "stub_keys.txt"
+    keys_stub.write_text(keys)
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     podman = bin_dir / "podman"
     podman.write_text(
         "#!/usr/bin/env bash\n"
-        f'cat "{show_stub}"\n'
+        'case " $* " in\n'
+        # As in BuildStream 2.7 and 2.8: `artifact show` has no --format.
+        '  *" artifact show "*" --format "*) echo "Error: No such option: --format" >&2; exit 2 ;;\n'
+        f'  *" artifact show "*) cat "{availability_stub}" ;;\n'
+        f'  *" show "*) cat "{keys_stub}" ;;\n'
+        "esac\n"
         f"exit {podman_rc}\n"
     )
     podman.chmod(0o755)
@@ -63,7 +70,8 @@ def test_writes_public_refs_count_to_stdout_and_step_summary(tmp_path):
 
     result, out_list, summary = run_public_list(
         tmp_path,
-        f"available pub.bst {KEY_A}\ncached own.bst {KEY_B}\n",
+        "   available pub.bst\n  not cached own.bst\n",
+        f"pub.bst {KEY_A}\nown.bst {KEY_B}\n",
     )
 
     assert result.returncode == 0, result.stderr
@@ -79,7 +87,8 @@ def test_no_remotes_writes_zero_public_refs_and_empty_list(tmp_path):
 
     result, out_list, summary = run_public_list(
         tmp_path,
-        f"cached own.bst {KEY_B}\nbuildable x.bst {'f' * 64}\n",
+        "  not cached own.bst\n  not cached x.bst\n",
+        f"own.bst {KEY_B}\nx.bst {'f' * 64}\n",
     )
 
     assert result.returncode == 0, result.stderr

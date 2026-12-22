@@ -52,9 +52,10 @@ Usage:
 `outputs` prints the workflow outputs `element_keys` and `final_element_keys`.
 A list too long for one environment variable is not printed: see key_outputs.
 
-`public-refs` turns `bst artifact show --format '%{state} %{full-name}
-%{full-key}'` output into the refs file `public-objects` reads: every local
-ref whose key a remote has (state `available`).
+`public-refs` turns `<state> <element> <key>` lines (scripts/public_list.sh
+joins them from `bst artifact show` and `bst show`) into the refs file
+`public-objects` reads: every local ref whose key a remote has (state
+`available`).
 
 `public-objects` writes the CAS objects that only publicly cached artifacts
 need, in the `cas_transport.py archive --base-list` format, so the archive
