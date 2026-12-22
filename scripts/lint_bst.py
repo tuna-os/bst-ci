@@ -3,7 +3,8 @@
 
 No BuildStream/network required. Two kinds of checks:
 
-1. Structural: valid YAML, `kind:` present and one of a known set.
+1. Structural: valid YAML, `kind:` present and one of a known set,
+   dependency keys hold lists of element names or mappings.
 
 2. Cross-reference: every `depends:`/`build-depends:`/`runtime-depends:`
    entry that names a junction element (contains a `:`, e.g.
@@ -35,6 +36,8 @@ KNOWN_KINDS = {
 }
 
 DEPENDS_KEYS = {"depends", "build-depends", "runtime-depends"}
+# BuildStream list composition: `depends: {(>): [...]}` is also a list.
+LIST_DIRECTIVES = {"(>)", "(<)", "(=)"}
 
 
 def find_bst_files(root: Path) -> list[Path]:
@@ -43,20 +46,52 @@ def find_bst_files(root: Path) -> list[Path]:
 
 def load_yaml(path: Path):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return yaml.safe_load(f)
-    except yaml.YAMLError as e:
+    # ValueError: bytes that are not UTF-8, or a scalar such as an impossible date.
+    except (yaml.YAMLError, ValueError, OSError) as e:
         return e
 
 
 def extract_junction_deps(doc: dict) -> set[str]:
     deps = set()
     for key in DEPENDS_KEYS:
-        for entry in doc.get(key, []) or []:
-            name = entry if isinstance(entry, str) else entry.get("filename")
-            if name and ":" in name:
+        entries = doc.get(key)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            name = entry.get("filename") if isinstance(entry, dict) else entry
+            if isinstance(name, str) and ":" in name:
                 deps.add(name)
     return deps
+
+
+def is_valid_dependency(entry) -> bool:
+    if isinstance(entry, dict):
+        # BuildStream also accepts a list of names in `filename:`.
+        name = entry.get("filename")
+        names = name if isinstance(name, list) else [name]
+        return all(isinstance(n, str) for n in names)
+    return isinstance(entry, str)
+
+
+def lint_depends(path: Path, key: str, value, errors: list):
+    if value is None:
+        return
+    if isinstance(value, dict) and value and value.keys() <= LIST_DIRECTIVES:
+        lists = list(value.values())
+    else:
+        lists = [value]
+    for entries in lists:
+        if not isinstance(entries, list):
+            errors.append(f"{path}: `{key}:` is not a list")
+            continue
+        for entry in entries:
+            if not is_valid_dependency(entry):
+                errors.append(
+                    f"{path}: `{key}:` entry {entry!r} is not an element name "
+                    "or a mapping with a `filename:`"
+                )
 
 
 def lint_file(path: Path, doc, errors: list, warnings: list):
@@ -70,11 +105,16 @@ def lint_file(path: Path, doc, errors: list, warnings: list):
     kind = doc.get("kind")
     if kind is None:
         errors.append(f"{path}: missing `kind:`")
+    elif not isinstance(kind, str):
+        errors.append(f"{path}: `kind:` is not a string: {kind!r}")
     elif kind not in KNOWN_KINDS:
         warnings.append(
             f"{path}: kind '{kind}' not in the known-kinds list — "
             "new BuildStream plugin, or a typo?"
         )
+
+    for key in sorted(DEPENDS_KEYS):
+        lint_depends(path, key, doc.get(key), errors)
 
 
 def main():

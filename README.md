@@ -879,7 +879,8 @@ This script finds two classes of mistake in new or changed `.bst` files. It
 does not need BuildStream, a junction fetch, or a real build. It needs
 Python 3 and PyYAML (`python3 -m pip install pyyaml`):
 
-1. **Structure**: invalid YAML and a missing `kind:` are errors. If the
+1. **Structure**: invalid YAML, a missing `kind:`, a `kind:` that is not a
+   string and a malformed dependency list are errors. If the
    script does not know a BuildStream plugin kind, it gives a warning, not an
    error. The unknown kind can be a typo, such as `kind: meason`. But the
    list in the script possibly does not include every valid third-party
@@ -912,8 +913,8 @@ python3 scripts/lint_bst.py path/to/elements --check-new path/to/elements/foo/ne
 #   git diff --name-only --diff-filter=AM origin/main... -- '*.bst'
 ```
 
-The script exits with 0 unless it finds a structural error (invalid YAML,
-missing `kind:`). By default, an unknown kind or an unconfirmed dependency
+The script exits with 0 unless it finds a structural error (see
+"Structure" above). By default, an unknown kind or an unconfirmed dependency
 gives only a warning. These findings tell you to look at something, and they
 are not always failures. When you trust their false-positive rate, add
 `--strict` to make unconfirmed dependencies fatal. Unknown kinds stay
