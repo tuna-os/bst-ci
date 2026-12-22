@@ -159,3 +159,43 @@ def test_read_allow_handles_missing_file_and_splits_inline_comments(tmp_path):
 
     assert ac.read_allow(None) == []
     assert ac.read_allow(allow) == ["first", "second/*"]
+
+
+def test_an_evicted_element_is_not_a_cause_and_does_not_hide_one(tmp_path, capsys):
+    """A cache lists gtk's key but lost its content. gtk is aligned; the patched
+    oo7-pam above it, whose key no cache lists, is still a new cause."""
+    gtk = f"{GBM}sdk/gtk.bst"
+    pam = f"{GBM}core-deps/oo7-pam.bst"
+    show, artifacts, evicted, out = (tmp_path / n for n in ("show", "artifacts", "evicted", "out.json"))
+    show.write_text(GRAPH)
+    artifacts.write_text("")
+    evicted.write_text(f"{gtk}\n")
+    args = ["--show", str(show), "--artifacts", str(artifacts), "--json", str(out), "--fatal"]
+
+    # Without the list, gtk takes the blame for everything above it.
+    assert ac.main(args) == 2
+    assert pam not in json.loads(out.read_text())["new_causes"]
+
+    assert ac.main([*args, "--undeliverable", str(evicted)]) == 2
+    r = json.loads(out.read_text())
+    assert sorted(r["new_causes"]) == [pam, "tuna/goa.bst"]
+    assert r["evicted"] == [gtk]
+    assert "1 more elements are listed by a cache" in capsys.readouterr().out
+
+
+def test_evictions_alone_do_not_fail_the_check(tmp_path, capsys):
+    show, artifacts, evicted = (tmp_path / n for n in ("show", "artifacts", "evicted"))
+    show.write_text(GRAPH)
+    artifacts.write_text("")
+    junction = [e.name for e in graph_plan.parse_show(GRAPH) if ac.is_junction(e.name)]
+    evicted.write_text("\n".join(junction))
+    args = ["--show", str(show), "--artifacts", str(artifacts), "--fatal", "--undeliverable", str(evicted)]
+    assert ac.main(args) == 0
+    text = capsys.readouterr().out
+    assert "is rebuilt" not in text
+    assert f"{len(junction)} more elements" in text
+
+
+def test_a_missing_undeliverable_file_changes_nothing(tmp_path):
+    assert ac.read_undeliverable(None) == frozenset()
+    assert ac.read_undeliverable(tmp_path / "absent") == frozenset()

@@ -880,6 +880,9 @@ elements and the build minutes that it costs.
 
 - The plan job of `multirunner-build.yml` puts this report in its summary
   before each build.
+- A cache can list an element after it evicted the content. The key still
+  matches, so that is not a cause. `estimate-build.yml` counts these elements
+  in one line of the report, and they do not fail the job.
 - `estimate-build.yml` puts it in the pull request comment. With
   `alignment_fatal: true`, the job fails when a cause is not in the caller's
   `.github/dakota-alignment-allow.txt` (`alignment_allow`). That file has

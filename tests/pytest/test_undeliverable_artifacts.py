@@ -192,6 +192,18 @@ def test_a_listed_artifact_with_evicted_content_is_not_available(check, capsys, 
     assert "junction.bst:e.bst" in captured.err and "cannot be pulled" in captured.err
 
 
+def test_only_listed_elements_go_to_the_undeliverable_file(tmp_path, monkeypatch, request):
+    out = tmp_path / "undeliverable.txt"
+    monkeypatch.setenv("BST_CI_UNDELIVERABLE", str(out))
+    check = request.getfixturevalue("check")
+    assert out.read_text() == ""
+    assert check([Remote(index=LISTED)], [Remote(BLOBS)]) is True
+    assert check([Remote()], [Remote(BLOBS)]) is False
+    assert out.read_text() == ""
+    assert check([Remote(index=LISTED)], [Remote(BLOBS - {"payload"})]) is False
+    assert out.read_text() == "junction.bst:e.bst\n"
+
+
 def test_one_storage_remote_must_have_everything(check):
     # As in ArtifactCache.pull: the next remote is tried for the whole artifact.
     assert check([Remote(index=LISTED)], [Remote(BLOBS - {"payload"}), Remote(BLOBS)]) is True

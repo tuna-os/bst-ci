@@ -28,6 +28,9 @@ build logs of the artifact. If the remote serves all of that, the artifact is
 "available", but its file blobs are not checked: one warning per remote on
 stderr says so. File contents are never downloaded.
 
+BST_CI_UNDELIVERABLE names a file that gets the name of each element that is
+listed but cannot be pulled, one per line. alignment_check.py reads it.
+
 BST_CI_QUERY_JOBS sets the pool size (default 16). 1, or a BuildStream
 without the method this replaces, keeps BuildStream's own loop.
 
@@ -111,6 +114,12 @@ def patch_artifact_cache():
         )
         return False
 
+    undeliverable = os.environ.get("BST_CI_UNDELIVERABLE", "")
+    if undeliverable:
+        # An empty file says that the check ran and found nothing.
+        with open(undeliverable, "w", encoding="utf-8"):
+            pass
+    undeliverable_lock = threading.Lock()
     warned = set()
     warned_lock = threading.Lock()
 
@@ -181,6 +190,9 @@ def patch_artifact_cache():
             reasons.append(f"{remote}: {len(missing)} blobs missing, first {missing[0].hash}")
         why = "; ".join(reasons) or "no storage remote"
         print(f"{element._get_full_name()} is listed but cannot be pulled: {why}", file=sys.stderr)
+        if undeliverable:
+            with undeliverable_lock, open(undeliverable, "a", encoding="utf-8") as f:
+                f.write(f"{element._get_full_name()}\n")
         return False
 
     ArtifactCache.check_remotes_for_element = check_remotes_for_element

@@ -18,6 +18,12 @@ project's own uncached elements that it needs through other misses. A miss
 with no uncached dependency is its own source: a patch or a junction option
 changed it, or the remote cache does not have it yet.
 
+With --undeliverable, the file that bst_parallel_query.py writes, an element
+that a cache lists but cannot deliver is reported on its own line and is
+neither a miss nor a cause. The cache knows its key, so its graph is the same
+as Dakota's; the cache has evicted the content, which no change in the
+project can fix. A miss above it still traces to its real cause.
+
 With --allow, a file of accepted causes (one element name or fnmatch
 pattern per line, `#` starts a comment), each cause is marked accepted or
 new. With --fatal the script exits 2 when a cause is new, so a pull request
@@ -26,7 +32,7 @@ listed with a reason.
 
 Usage:
     alignment_check.py --show SHOW --artifacts ARTIFACTS [--times FILE ...]
-                       [--allow FILE] [--fatal]
+                       [--undeliverable FILE] [--allow FILE] [--fatal]
                        [--markdown OUT] [--json OUT] [--title TITLE]
 """
 
@@ -52,11 +58,18 @@ def minutes(times: dict[str, list[int]]) -> tuple[dict[str, float], float]:
 
 
 def check(
-    elements: list[graph_plan.Element], available: dict[str, bool], times: dict[str, list[int]]
+    elements: list[graph_plan.Element],
+    available: dict[str, bool],
+    times: dict[str, list[int]],
+    undeliverable: frozenset[str] = frozenset(),
 ) -> dict:
-    """Junction misses grouped by source, with build minutes."""
+    """Junction misses grouped by source, with build minutes. An undeliverable
+    element has a key that a cache lists, so it is aligned: it is counted on
+    its own, and it is never the source of a miss above it."""
     known, default = minutes(times)
     todo = {e.name for e in elements if not e.cached and not available.get(e.name, False)}
+    evicted = sorted(n for n in todo & undeliverable if is_junction(n))
+    todo -= undeliverable
     sources: dict[str, frozenset[str]] = {}
     # Stage order: dependencies come first.
     for e in elements:
@@ -93,6 +106,8 @@ def check(
         "misses": len(misses),
         "minutes": round(sum(cost.values()), 1),
         "sources": rows,
+        "evicted": evicted,
+        "evicted_minutes": round(sum(known.get(n, default) for n in evicted), 1),
     }
 
 
@@ -105,6 +120,12 @@ def read_allow(path: Path | None) -> list[str]:
         if line:
             patterns.append(line)
     return patterns
+
+
+def read_undeliverable(path: Path | None) -> frozenset[str]:
+    if not path or not path.is_file():
+        return frozenset()
+    return frozenset(line.strip() for line in path.read_text().splitlines() if line.strip())
 
 
 def mark_allowed(result: dict, patterns: list[str]) -> list[str]:
@@ -121,7 +142,17 @@ def mark_allowed(result: dict, patterns: list[str]) -> list[str]:
 # pragma: no mutate start
 def markdown(result: dict, title: str = "") -> str:
     head = "### Alignment with the public caches" + (f": {title}" if title else "")
+    evicted = ""
+    if result["evicted"]:
+        evicted = (
+            f"\n**{len(result['evicted'])} more elements are listed by a cache that no longer has their "
+            f"content**, about {result['evicted_minutes']:.0f} min of build time. Their keys match, so this "
+            "is not a change in the project.\n"
+        )
     if not result["misses"]:
+        if evicted:
+            total = result["junction_elements"]
+            return f"{head}\n\nAll {total} junction elements have a key that a cache lists.\n{evicted}"
         return (
             f"{head}\n\nAll {result['junction_elements']} junction elements are on a remote cache. "
             "Nothing from freedesktop-sdk or gnome-build-meta is rebuilt.\n"
@@ -159,7 +190,7 @@ def markdown(result: dict, title: str = "") -> str:
             f"**{len(new)} new cause(s).** Make the graph match Dakota's again, or add the cause to "
             "`.github/dakota-alignment-allow.txt` with a comment that says why the project needs it.",
         ]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n" + evicted
 
 
 # pragma: no mutate end
@@ -170,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--artifacts", type=Path, required=True)
     p.add_argument("--times", type=Path, action="append", default=[])
     p.add_argument("--title", default="")
+    p.add_argument("--undeliverable", type=Path, help="elements a cache lists but cannot deliver")
     p.add_argument("--allow", type=Path, help="file of accepted causes (names or fnmatch patterns)")
     p.add_argument("--fatal", action="store_true", help="exit 2 when a cause is not accepted")
     p.add_argument("--markdown", type=Path)
@@ -185,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
         if t.is_file():
             for k, v in json.loads(t.read_text()).get("seconds", {}).items():
                 times[k] = times.get(k, []) + [int(s) for s in v]
-    result = check(elements, available, times)
+    result = check(elements, available, times, read_undeliverable(a.undeliverable))
     new = mark_allowed(result, read_allow(a.allow))
     text = markdown(result, a.title)
     print(text)
