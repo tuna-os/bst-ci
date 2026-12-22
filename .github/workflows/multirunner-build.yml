@@ -99,6 +99,15 @@ on:
         required: false
         type: boolean
         default: false
+      keep_going:
+        description: >-
+          Build every element that can still build after one fails, instead of
+          stopping at the first failure. The job still fails, and its log then
+          names every failed element. For a project whose elements have never
+          been built: with the default, each run shows only the next error.
+        required: false
+        type: boolean
+        default: false
       soft_core_budget:
         description: >-
           Treat build_core exhausting its budget (exit code 124) as a warning
@@ -870,7 +879,7 @@ jobs:
       - name: Build Core
         id: build
         env:
-          BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf ${{ steps.custom_runner.outputs.bst_flags }}
+          BST_FLAGS: --no-interactive --on-error ${{ inputs.keep_going && 'continue' || 'quit' }} --config /src/buildstream-ci.conf ${{ steps.custom_runner.outputs.bst_flags }}
         run: |
           mkdir -p logs
           # Bounded well inside the job timeout so the CAS push below always
@@ -1118,7 +1127,7 @@ jobs:
         id: build
         if: steps.share.outputs.targets != ''
         env:
-          BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf
+          BST_FLAGS: --no-interactive --on-error ${{ inputs.keep_going && 'continue' || 'quit' }} --config /src/buildstream-ci.conf
           SHARE: ${{ steps.share.outputs.targets }}
           JOB_NAME: ${{ matrix.job }}
         run: |
@@ -1411,7 +1420,7 @@ jobs:
         id: build
         if: steps.cache_check.outputs.cache_hit != 'true'
         env:
-          BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf
+          BST_FLAGS: --no-interactive --on-error ${{ inputs.keep_going && 'continue' || 'quit' }} --config /src/buildstream-ci.conf
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
           [ -z "$TARGETS" ] && { echo "skipped=true" >> "$GITHUB_OUTPUT"; exit 0; }
           mkdir -p ~/.cache/buildstream logs
@@ -1747,7 +1756,7 @@ jobs:
         id: build
         if: steps.cache_check.outputs.cache_hit != 'true'
         env:
-          BST_FLAGS: --no-interactive --on-error quit --config /src/buildstream-ci.conf
+          BST_FLAGS: --no-interactive --on-error ${{ inputs.keep_going && 'continue' || 'quit' }} --config /src/buildstream-ci.conf
         run: |  # zizmor: ignore[template-injection] ci-build-matrix.py limits chunk names to letters, digits, dot, underscore and dash
           [ -z "$TARGETS" ] && { echo "skipped=true" >> "$GITHUB_OUTPUT"; exit 0; }
           mkdir -p ~/.cache/buildstream logs

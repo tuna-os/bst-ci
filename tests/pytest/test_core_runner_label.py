@@ -59,7 +59,8 @@ def test_hosted_core_keeps_its_steps():
     # The skipped step has no output, so the flags end where they did before.
     flags = core_step("Build Core")["env"]["BST_FLAGS"]
     assert flags == (
-        "--no-interactive --on-error quit --config /src/buildstream-ci.conf "
+        "--no-interactive --on-error ${{ inputs.keep_going && 'continue' || 'quit' }} "
+        "--config /src/buildstream-ci.conf "
         "${{ steps.custom_runner.outputs.bst_flags }}"
     )
 
