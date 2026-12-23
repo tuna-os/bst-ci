@@ -50,14 +50,35 @@ class TestParseShow:
         raw = f"{g.RECORD_START}only||two{g.RECORD_END}" + record("a.bst")
         assert [e.name for e in g.parse_show(raw)] == ["a.bst"]
 
-    @pytest.mark.parametrize("fields", ["bad.bst|| ||key", "bad.bst||buildable||", "bad.bst||buildable"])
-    def test_incomplete_record_is_skipped_and_reported(self, capsys, fields):
+    @pytest.mark.parametrize(
+        "fields", [" ||buildable||key", "bad.bst||buildable", "bad.bst||buildable||key||extra"]
+    )
+    def test_unusable_record_is_skipped_and_reported(self, capsys, fields):
         raw = f"{g.RECORD_START}{fields}||[]||[]{g.RECORD_END}" + record("a.bst")
 
         assert [e.name for e in g.parse_show(raw)] == ["a.bst"]
         out, err = capsys.readouterr()
         assert out == ""
         assert err == f"Skipping malformed record: {fields + '||[]||[]'!r}\n"
+
+    @pytest.mark.parametrize(("state", "key"), [(" ", "key"), ("buildable", ""), ("", "")])
+    def test_blank_state_or_key_stays_in_the_plan_and_is_reported(self, capsys, state, key):
+        fields = f"blank.bst||{state}||{key}||- a.bst||[]"
+        blank = f"{g.RECORD_START}{fields}{g.RECORD_END}"
+        raw = record("a.bst") + blank + record("top.bst", build=["blank.bst"])
+
+        els = g.parse_show(raw)
+        out, err = capsys.readouterr()
+
+        assert els[1] == g.Element("blank.bst", state.strip(), key, ["a.bst"])
+        assert g.uncached_closures(els)["top.bst"] == {"a.bst", "blank.bst", "top.bst"}
+        assert g.compute_waves(els) == [["a.bst"], ["blank.bst"], ["top.bst"]]
+        assert out == ""
+        assert err == f"Record with a blank state or key: {fields!r}\n"
+
+    def test_complete_record_is_not_reported(self, capsys):
+        graph(record("a.bst"), record("b.bst", build=["a.bst"]))
+        assert capsys.readouterr() == ("", "")
 
 
 def test_quoted_dependencies_are_unwrapped():

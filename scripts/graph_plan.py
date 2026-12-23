@@ -83,16 +83,20 @@ def _parse_dep_list(text: str) -> list[str]:
 def parse_show(raw: str) -> list[Element]:
     """Parse `bst show --format SHOW_FORMAT` output, in its (stage) order.
 
-    bst fills in the name, state and key of every element, so a record without
-    one of them is malformed. Those are skipped and reported on stderr.
+    A record with the wrong number of fields or a blank name is unusable: it is
+    skipped and reported on stderr. A blank state or key is only reported. The
+    element stays in the plan as uncached unless its state is "cached", so
+    that it is built and its dependents wait for it.
     """
     elements = []
     for match in _RECORD.finditer(raw):
         parts = [p.strip() for p in match.group(1).split("||")]
-        if len(parts) != 5 or not all(parts[:3]):
+        if len(parts) != 5 or not parts[0]:
             print(f"Skipping malformed record: {match.group(1)[:200]!r}", file=sys.stderr)
             continue
         name, state, key, build, runtime = parts
+        if not state or not key:
+            print(f"Record with a blank state or key: {match.group(1)[:200]!r}", file=sys.stderr)
         deps = list(dict.fromkeys(_parse_dep_list(build) + _parse_dep_list(runtime)))
         elements.append(Element(name=name, state=state, key=key, deps=deps))
     return elements

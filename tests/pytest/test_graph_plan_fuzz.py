@@ -5,6 +5,7 @@ exception: whatever one raises fails the test.
 """
 
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -39,9 +40,12 @@ def _dep_list(rng, deps):
 
 
 def _fields(rng):
-    """A well-formed record's five fields, and the Element they describe."""
+    """A usable record's five fields, and the Element they describe.
+
+    A blank state or key is usable: the element has to stay in the plan.
+    """
     build, runtime = ([_name(rng) for _ in range(rng.randint(0, 4))] for _ in range(2))
-    name, state, key = _name(rng), rng.choice(STATES), rng.randbytes(32).hex()
+    name, state, key = _name(rng), rng.choice([*STATES, ""]), rng.choice([rng.randbytes(32).hex(), ""])
     element = g.Element(name=name, state=state, key=key, deps=list(dict.fromkeys(build + runtime)))
     return [name, state, key, _dep_list(rng, build), _dep_list(rng, runtime)], element
 
@@ -87,25 +91,31 @@ def _check_deps(deps):
     assert all(isinstance(d, str) and d for d in deps)
 
 
-def _check_elements(raw):
-    for e in g.parse_show(raw):
-        for value in (e.name, e.state, e.key):
-            assert isinstance(value, str) and value.strip(), e
-        # An element without dependencies has an empty list here.
-        assert isinstance(e.deps, list)
-        _check_deps(e.deps)
-
-
 @pytest.mark.parametrize("case", range(CASES))
-def test_parse_show_returns_only_complete_elements(case):
+def test_parse_show_reports_every_incomplete_record(case, capsys):
     rng = random.Random(f"show:{SEED}:{case}")
     records = [_fields(rng)[0] for _ in range(rng.randint(1, 5))]
     records = [_mutated_fields(rng, r) if rng.random() < 0.5 else r for r in records]
-    _check_elements(_mutated_text(rng, _joined(rng, map(_record, records))))
+    raw = _mutated_text(rng, _joined(rng, map(_record, records)))
+
+    elements = g.parse_show(raw)
+    out, err = capsys.readouterr()
+
+    for e in elements:
+        assert isinstance(e.name, str) and e.name.strip(), e
+        assert isinstance(e.state, str) and isinstance(e.key, str), e
+        # An element without dependencies has an empty list here.
+        assert isinstance(e.deps, list)
+        _check_deps(e.deps)
+    # Each framed record is a complete element or has one line on stderr.
+    framed = re.findall(f"{g.RECORD_START}.*?{g.RECORD_END}", raw, re.S)
+    complete = [e for e in elements if e.state and e.key]
+    assert out == ""
+    assert len(complete) + err.count("\n") == len(framed)
 
 
 @pytest.mark.parametrize("case", range(CASES))
-def test_parse_show_reads_every_well_formed_record(case):
+def test_parse_show_keeps_every_usable_record(case):
     rng = random.Random(f"show-valid:{SEED}:{case}")
     generated = [_fields(rng) for _ in range(rng.randint(0, 5))]
     raw = _joined(rng, [_record(fields) for fields, _ in generated])
