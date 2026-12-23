@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from graphlib import TopologicalSorter
 
 # Each record is framed by sentinels because %{build-deps} and %{runtime-deps}
 # print as multi-line YAML lists, and plugins can print other lines to stdout.
@@ -91,18 +92,28 @@ def parse_show(raw: str) -> list[Element]:
     return elements
 
 
+def _dependencies_first(elements: list[Element]) -> list[Element]:
+    """The elements with each one after its dependencies, whatever the input order.
+
+    Unknown dependency names are ignored. A cycle raises graphlib.CycleError;
+    BuildStream refuses to load such a project.
+    """
+    by_name = {e.name: e for e in elements}
+    known_deps = {e.name: [d for d in e.deps if d in by_name] for e in elements}
+    return [by_name[n] for n in TopologicalSorter(known_deps).static_order()]
+
+
 def uncached_closures(elements: list[Element]) -> dict[str, set[str]]:
     """For each uncached element, the uncached elements it needs (itself included).
 
     The walk goes through cached elements too: an uncached runtime dependency
     of a cached build dependency still has to be staged.
     """
-    by_name = {e.name: e for e in elements}
     memo: dict[str, frozenset[str]] = {}
 
-    # Stage order lists dependencies first, so one pass in that order resolves
-    # every element from already-resolved deps. Unknown names are ignored.
-    for e in elements:
+    # Dependencies come first, so one pass resolves every element from
+    # already-resolved deps. Unknown names are ignored.
+    for e in _dependencies_first(elements):
         acc: set[str] = set()
         for d in e.deps:
             if d in memo:
@@ -110,14 +121,18 @@ def uncached_closures(elements: list[Element]) -> dict[str, set[str]]:
         if not e.cached:
             acc.add(e.name)
         memo[e.name] = frozenset(acc)
-    return {e.name: set(memo[e.name]) for e in elements if not e.cached and e.name in by_name}
+    return {e.name: set(memo[e.name]) for e in elements if not e.cached}
 
 
 def compute_waves(elements: list[Element], exclude: set[str] = frozenset()) -> list[list[str]]:
-    """Order uncached elements into waves by longest path over uncached deps."""
+    """Order uncached elements into waves by longest path over uncached deps.
+
+    The waves depend only on the graph. Within a wave, elements keep their
+    input order.
+    """
     closures = uncached_closures(elements)
     level: dict[str, int] = {}
-    for e in elements:
+    for e in _dependencies_first(elements):
         if e.cached or e.name in exclude:
             continue
         deps = closures[e.name] - {e.name}

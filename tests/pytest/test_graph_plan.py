@@ -1,5 +1,6 @@
 """Tests for scripts/graph_plan.py (dependency-aware planning, bst-ci#142)."""
 
+import random
 import sys
 from pathlib import Path
 
@@ -93,6 +94,26 @@ class TestClosures:
     def test_waves_follow_longest_path(self):
         waves = g.compute_waves(graph(*DIAMOND), exclude={"oci/final.bst"})
         assert waves == [["base.bst"], ["lib1.bst", "lib2.bst", "app3.bst"], ["app1.bst", "app2.bst"]]
+
+    def test_closures_and_waves_do_not_depend_on_input_order(self):
+        stage_order = graph(*DIAMOND)
+        closures = g.uncached_closures(stage_order)
+        waves = [set(w) for w in g.compute_waves(stage_order, exclude={"oci/final.bst"})]
+        orders = [stage_order[::-1]]
+        orders += [random.Random(seed).sample(stage_order, len(stage_order)) for seed in range(20)]
+        for els in orders:
+            names = [e.name for e in els]
+            assert g.uncached_closures(els) == closures, names
+            got = g.compute_waves(els, exclude={"oci/final.bst"})
+            assert [set(w) for w in got] == waves, names
+            # Within a wave, elements keep their input order.
+            assert got == [sorted(w, key=names.index) for w in got], names
+
+    def test_waves_of_a_deep_chain_listed_dependents_first(self):
+        n = 3000
+        els = [g.Element(f"e{i}.bst", "buildable", str(i), [f"e{i - 1}.bst"] if i else []) for i in range(n)]
+        # Deeper than Python's recursion limit.
+        assert g.compute_waves(els[::-1]) == [[e.name] for e in els]
 
     def test_cached_elements_produce_no_waves(self):
         assert g.compute_waves(graph(record("cached.bst", state="cached"))) == []
