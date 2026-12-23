@@ -3,6 +3,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
 import scripts.graph_plan as g
@@ -47,6 +49,15 @@ class TestParseShow:
     def test_malformed_record_skipped(self):
         raw = f"{g.RECORD_START}only||two{g.RECORD_END}" + record("a.bst")
         assert [e.name for e in g.parse_show(raw)] == ["a.bst"]
+
+    @pytest.mark.parametrize("fields", ["bad.bst|| ||key", "bad.bst||buildable||", "bad.bst||buildable"])
+    def test_incomplete_record_is_skipped_and_reported(self, capsys, fields):
+        raw = f"{g.RECORD_START}{fields}||[]||[]{g.RECORD_END}" + record("a.bst")
+
+        assert [e.name for e in g.parse_show(raw)] == ["a.bst"]
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert err == f"Skipping malformed record: {fields + '||[]||[]'!r}\n"
 
 
 def test_quoted_dependencies_are_unwrapped():

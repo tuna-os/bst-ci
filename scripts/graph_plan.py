@@ -17,12 +17,14 @@ uncached element exactly one owner:
 It also computes waves (longest dependency path over the uncached graph) for
 the wave scheduler in step 5 of #142. Waves are informational for now.
 
-Pure functions only; ci-build-matrix.py does the I/O.
+Pure functions only, apart from parse_show's warnings on stderr;
+ci-build-matrix.py does the I/O.
 """
 
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 
 # Each record is framed by sentinels because %{build-deps} and %{runtime-deps}
@@ -79,13 +81,18 @@ def _parse_dep_list(text: str) -> list[str]:
 
 
 def parse_show(raw: str) -> list[Element]:
-    """Parse `bst show --format SHOW_FORMAT` output, in its (stage) order."""
+    """Parse `bst show --format SHOW_FORMAT` output, in its (stage) order.
+
+    bst fills in the name, state and key of every element, so a record without
+    one of them is malformed. Those are skipped and reported on stderr.
+    """
     elements = []
     for match in _RECORD.finditer(raw):
-        parts = match.group(1).split("||")
-        if len(parts) != 5 or not parts[0].strip():
+        parts = [p.strip() for p in match.group(1).split("||")]
+        if len(parts) != 5 or not all(parts[:3]):
+            print(f"Skipping malformed record: {match.group(1)[:200]!r}", file=sys.stderr)
             continue
-        name, state, key, build, runtime = (p.strip() for p in parts)
+        name, state, key, build, runtime = parts
         deps = list(dict.fromkeys(_parse_dep_list(build) + _parse_dep_list(runtime)))
         elements.append(Element(name=name, state=state, key=key, deps=deps))
     return elements
