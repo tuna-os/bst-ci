@@ -194,3 +194,35 @@ def test_main_passes_the_optional_key_prefix(tmp_path, capsys, monkeypatch):
         "final_cached=false",
         "final_tag=",
     ]
+
+
+def test_main_adds_the_core_key_suffix_to_core_only(tmp_path, capsys, monkeypatch):
+    """prune_public_cached: an unpruned core archive must not count as cached."""
+    matrix = tmp_path / "matrix.json"
+    matrix.write_text(json.dumps(DATA))
+    unpruned = {f"{BASE}-core:ref-abc-corekey", f"{BASE}-chunk1-apps:ref-abc-k-apps"}
+    pruned = unpruned | {f"{BASE}-core:ref-abc-corekey-pruned"}
+
+    def run(present, suffix):
+        monkeypatch.setattr(
+            cs, "on_ghcr", lambda base, stage, key, run, prefix: f"{base}-{stage}:{prefix}{key}" in present
+        )
+        assert cs.main([BASE, str(matrix), "ref-abc-", suffix]) == 0
+        return capsys.readouterr().out.splitlines()
+
+    off = run(pruned, "")
+    assert "core_cached=true" in off and "core_tag=ref-abc-corekey" in off
+    on = run(pruned, "-pruned")
+    assert "core_cached=true" in on and "core_tag=ref-abc-corekey-pruned" in on
+    first = run(unpruned, "-pruned")
+    assert "core_cached=false" in first and "core_tag=latest" in first
+    # Chunk keys keep the form that callers restore.
+    assert 'late_keys=["chunk0-deps"]' in first
+
+
+def test_main_adds_no_suffix_to_a_plan_without_a_core(tmp_path, capsys, monkeypatch):
+    matrix = tmp_path / "matrix.json"
+    matrix.write_text(json.dumps({"core": "", "core_key": "", "matrix": {}, "cache_keys": {}}))
+    monkeypatch.setattr(cs.subprocess, "run", fake_registry({f"{BASE}-core:-pruned"}))
+    assert cs.main([BASE, str(matrix), "", "-pruned"]) == 0
+    assert "core_cached=false" in capsys.readouterr().out.splitlines()

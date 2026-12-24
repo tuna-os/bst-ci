@@ -24,8 +24,15 @@ python3 scripts/element_cache.py public-objects <cache_dir> <public_refs_file> <
 - An object that any other local artifact (one not listed) also needs is
   never listed, so nothing built here is pruned. A ref with the same content
   as a listed one (the weak-key alias) counts as the listed artifact.
-- A missing or unparsable listed ref, or an incomplete unlisted artifact,
-  exits 1 and writes no list. Prints the object and byte counts.
+- An incomplete artifact (the ref is here, a blob it names is not) is not an
+  error: the missing blob is not in the archive anyway. A listed one lists the
+  objects that are present; an unlisted one protects the objects that are
+  present. What a missing directory blob holds is unknown, so that subtree is
+  skipped in both cases.
+- A missing listed ref, or an unparsable listed or unlisted one, exits 1 and
+  writes no list.
+- Prints the object and byte counts, and `incomplete artifacts: N publicly
+  cached, M other`. `public_list.sh` copies both to the step summary.
 
 ## Workflow wiring (applied)
 
@@ -41,6 +48,15 @@ chunk archives join it with core's list when `delta_chunk_archives` is on.
 Without `buildstream-ci.conf` the step warns and the archive stays whole. If
 the step fails, no list exists, so the archive is complete and nothing is
 lost, but the job is red.
+
+With the input on, core's exact-key tag ends in `-pruned`
+(`<core key>-pruned`, or `ref-<hash>-<core key>-pruned` on another ref), and
+the plan looks for that tag only. So a run never skips core because of an
+unpruned archive. Core gets the tag only when the list exists. A core that
+built nothing is also archived and pushed again, because the archive it
+restored can be an unpruned one. The rolling tags and all chunk tags are the
+same with the input on and off. So a chunk that is already on GHCR under its
+key stays as it is, pruned or not.
 
 `build_final` needs no change if its `buildstream-ci.conf` lists the public
 remotes: BuildStream pulls the missing blobs when it exports. Check that it
@@ -62,7 +78,8 @@ does before the experiment.
      in `build_final`. Expected to fall most.
    - **push**: core and chunk archive and push. Archive size in the logs
      (`ls -l` lines) and the `public-objects:` line in the step summary
-     give the bytes left out.
+     give the bytes left out. The `incomplete artifacts:` line says how many
+     artifacts were only partly in the local cache.
    - **build** and **export**: `build_final`'s build target and export OCI.
      These now include on-demand pulls from `cache.projectbluefin.io`, so they
      may grow. The experiment is a win only if restore falls by more than
