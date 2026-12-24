@@ -378,7 +378,8 @@ on:
         description: >-
           Tag of the core CAS archive to restore: the scoped exact core key
           when the plan found it on GHCR and skipped core, otherwise latest.
-          The key has this run's cache_tag prefix on a non-default ref.
+          The key has this run's cache_tag prefix on a non-default ref, and
+          the suffix "-pruned" with prune_public_cached.
         value: ${{ jobs.planning.outputs.core_tag }}
       cache_tag:
         description: >-
@@ -402,6 +403,9 @@ env:
   CHUNK_BUDGET_MINUTES: ${{ inputs.chunk_budget_minutes }}
   DELTA_CHUNK_ARCHIVES: ${{ inputs.delta_chunk_archives }}
   PRUNE_PUBLIC_CACHED: ${{ inputs.prune_public_cached }}
+  # After core's exact key, so a pruning run never takes an unpruned core
+  # archive for its own. Chunk tags have no suffix: callers restore them.
+  CORE_KEY_SUFFIX: ${{ inputs.prune_public_cached && '-pruned' || '' }}
   CAS_SHARDS: ${{ inputs.cas_shards }}
   CORE_OVERFLOW_JOBS: ${{ inputs.core_overflow_jobs }}
   # Names this run's core_overflow archives. They get no :latest tag: the next
@@ -698,7 +702,7 @@ jobs:
           set -uo pipefail
           echo "$GITHUB_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin > /dev/null 2>&1 || true
           base="ghcr.io/${GITHUB_REPOSITORY,,}/cache-${IMAGE_NAME}${ARCH_SUFFIX}"
-          if python3 .bst-ci/scripts/cached_stages.py "$base" "$MATRIX_JSON" "$CACHE_KEY_PREFIX" > "$RUNNER_TEMP/cached.txt"
+          if python3 .bst-ci/scripts/cached_stages.py "$base" "$MATRIX_JSON" "$CACHE_KEY_PREFIX" "$CORE_KEY_SUFFIX" > "$RUNNER_TEMP/cached.txt"
           then
             cat "$RUNNER_TEMP/cached.txt" >> "$GITHUB_OUTPUT"
             cat "$RUNNER_TEMP/cached.txt" >> "$GITHUB_STEP_SUMMARY"
@@ -900,7 +904,9 @@ jobs:
           # restored from core:latest, so pushing it again changes nothing.
           # On Ohio that push took 12 minutes (run 47712101207). A build that
           # ran out of budget leaves no summary and is still pushed.
-          if [ "$rc" -eq 0 ] && python3 .bst-ci/scripts/bst_summary.py unchanged logs/build-core.log; then
+          # With prune_public_cached the restored archive can be an unpruned
+          # one, so it is always pruned and pushed.
+          if [ "$rc" -eq 0 ] && [ "$PRUNE_PUBLIC_CACHED" != "true" ] && python3 .bst-ci/scripts/bst_summary.py unchanged logs/build-core.log; then
             echo "::notice::core built, pulled and fetched nothing; its CAS on GHCR is already current, so it is not pushed again"
             echo "cas_unchanged=true" >> "$GITHUB_OUTPUT"
           fi
@@ -951,7 +957,8 @@ jobs:
       # The exact key says "this core is complete", so the next plan can skip
       # core (see "Skip stages that GHCR already has"). Only a build that
       # finished, with its archive on GHCR (pushed now, or unchanged since
-      # it was restored from latest), gets it.
+      # it was restored from latest), gets it. With prune_public_cached the
+      # archive is pruned only if the list step wrote its list.
       - name: Tag the core archive with its key
         if: >-
           !cancelled() && steps.build.outcome == 'success' && steps.build.outputs.timed_out != 'true'
@@ -963,10 +970,14 @@ jobs:
           RESTORED_CORE_REF: ${{ steps.restore.outputs.core_ref }}
           PUSH_OUTCOME: ${{ steps.push.outcome }}
         run: |
+          if [ "$PRUNE_PUBLIC_CACHED" = "true" ] && [ ! -f "$RUNNER_TEMP/public-objects.list" ]; then
+            echo "::warning::no list of public objects, so the core archive is not pruned and gets no key tag; the next run builds core again"
+            exit 0
+          fi
           source=$(python3 .bst-ci/scripts/cas_transport.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX" core "$CACHE_TAG")
           # An unchanged core is not pushed again; tag the archive it restored.
           if [[ "$PUSH_OUTCOME" == skipped ]]; then source="$RESTORED_CORE_REF"; fi
-          oras tag "$source" "${CACHE_KEY_PREFIX}${CORE_KEY}" \
+          oras tag "$source" "${CACHE_KEY_PREFIX}${CORE_KEY}${CORE_KEY_SUFFIX}" \
             || echo "::warning::could not tag core with its key; the next run builds core again"
 
       - name: Save BuildStream sources after checkpoint

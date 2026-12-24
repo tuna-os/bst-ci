@@ -208,11 +208,12 @@ class FailedBuild(ValueError):
     """The artifact records a failed build."""
 
 
-def artifact_objects(cache_dir, artifact):
+def artifact_objects(cache_dir, artifact, missing=None):
     """Relative paths of the CAS objects that make `artifact` (bytes) cached.
 
     Raises Incomplete when one is missing, and ValueError when the artifact
-    records a failed build.
+    records a failed build. With a list as `missing`, a missing object's hash
+    goes there instead, and what a missing directory holds is left out.
     """
     needed = []
     trees = []
@@ -244,7 +245,10 @@ def artifact_objects(cache_dir, artifact):
         # buildbox-casd does not store the empty blob as a file.
         if size == 0 or hash_ == EMPTY_SHA256:
             return None
-        raise Incomplete(hash_)
+        if missing is None:
+            raise Incomplete(hash_)
+        missing.append(hash_)
+        return None
 
     for hash_, size in needed:
         add(hash_, size)
@@ -662,8 +666,10 @@ def public_objects(cache_dir, refs_file, out_list):
     `refs_file` lists artifact ref paths (relative to `cache_dir`) that a
     public remote already has. An object that any other local artifact also
     needs is left out of the list, so nothing built here is ever pruned.
-    Raises FileNotFoundError, ValueError or Incomplete, and then writes no
-    list. Returns (objects, bytes).
+    An artifact with missing objects counts with the objects that are present:
+    a missing one is not in the archive anyway. Prints how many there were.
+    Raises FileNotFoundError or ValueError, and then writes no list. Returns
+    (objects, bytes).
     """
     listed = {}
     for line in Path(refs_file).read_text().splitlines():
@@ -671,27 +677,42 @@ def public_objects(cache_dir, refs_file, out_list):
         if line:
             listed[line] = _read_artifact(cache_dir, line)
     public = set()
+    # Sets of artifact contents, so a weak-key alias does not count twice.
+    incomplete_public = set()
+    incomplete_other = set()
     for ref_path, artifact in listed.items():
+        missing = []
         try:
-            public.update(artifact_objects(cache_dir, artifact))
-        except (ValueError, Incomplete) as error:
+            public.update(artifact_objects(cache_dir, artifact, missing))
+        except ValueError as error:
             raise type(error)(f"{ref_path}: {error}") from error
+        if missing:
+            incomplete_public.add(artifact)
     listed_content = set(listed.values())
     root = Path(cache_dir, "artifacts", "refs")
     protected = set()
     if root.is_dir():
         for path in sorted(root.glob("*/*/*")):
-            if not path.is_file() or path.read_bytes() in listed_content:
+            if not path.is_file():
                 continue
+            artifact = path.read_bytes()
+            if artifact in listed_content:
+                continue
+            missing = []
             try:
-                protected.update(artifact_objects(cache_dir, path.read_bytes()))
+                protected.update(artifact_objects(cache_dir, artifact, missing))
             except FailedBuild:
                 continue  # a failed build is never restored or used
-            except (ValueError, Incomplete) as error:
+            except ValueError as error:
                 raise type(error)(f"{path.relative_to(cache_dir)}: {error}") from error
+            if missing:
+                incomplete_other.add(artifact)
     keep = sorted(public - protected)
     total = sum(os.path.getsize(os.path.join(cache_dir, name)) for name in keep)
     Path(out_list).write_text("".join(f"{name}\n" for name in keep))
+    print(
+        f"incomplete artifacts: {len(incomplete_public)} publicly cached, {len(incomplete_other)} other"
+    )
     return len(keep), total
 
 
@@ -783,7 +804,7 @@ def main(argv=None):
     if args.command == "public-objects":
         try:
             count, size = public_objects(args.cache_dir, args.public_refs_file, args.out_list)
-        except (OSError, ValueError, Incomplete) as error:
+        except (OSError, ValueError) as error:
             print(f"::error::public-objects: {error}", file=sys.stderr)
             return 1
         print(

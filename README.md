@@ -187,7 +187,8 @@ It also moves the tag that other runs restore. That tag is `latest` on the
 default branch, and the ref scope on another ref. When the plan skips core,
 the chunks restore core by its key, and the `core_tag` output names it for
 the caller's final job. A lookup that fails counts as "not there", so the
-stage runs.
+stage runs. With `prune_public_cached`, core's key tag ends in `-pruned`, so
+the plan does not take an unpruned archive.
 
 ### Keep other refs out of the default branch's cache tags
 

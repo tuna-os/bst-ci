@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """Leave out of the run the stages whose exact result is already on GHCR.
 
-Usage: cached_stages.py <base_ref> <matrix.json> [<key_prefix>]
+Usage: cached_stages.py <base_ref> <matrix.json> [<key_prefix> [<core_key_suffix>]]
 
 <base_ref> is `ghcr.io/<owner>/<repo>/cache-<image><arch>`; a stage's archive
 is `<base_ref>-<stage>:<key_prefix><key>`, with the key from
 ci-build-matrix.py (`cache_keys` for chunks, `core_key` for core).
 <key_prefix> is empty on the default branch and `ref-<hash>-` on any other
 ref, so a run only skips a stage whose exact archive its own ref wrote.
+<core_key_suffix> goes after core's key only: `-pruned` with
+prune_public_cached, so that run does not take an unpruned core archive.
 Prints GitHub step outputs:
 
     early_keys=[...]   chunks of build_early that still need a job
     late_keys=[...]    chunks of build_deps that still need a job
     core_cached=true|false
-    core_tag=<key_prefix><core_key>|latest   the core archive chunks restore
+    core_tag=<key_prefix><core_key><core_key_suffix>|latest   the core archive chunks restore
     final_cached=true|false      whether cache-<image><arch>-final:<final_tag> exists
     final_tag=<key_prefix><final_key>   the tag callers restore and push the final archive under
 
@@ -74,13 +76,16 @@ def outputs(result):
 # pragma: no mutate start
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) not in (2, 3):
+    if len(argv) not in (2, 3, 4):
         print(__doc__.splitlines()[2], file=sys.stderr)
         return 2
     base, matrix = argv[:2]
-    prefix = argv[2] if len(argv) == 3 else ""
+    prefix = argv[2] if len(argv) > 2 else ""
+    core_suffix = argv[3] if len(argv) > 3 else ""
     with open(matrix) as f:
         data = json.load(f)
+    if data.get("core_key"):
+        data["core_key"] += core_suffix
     print(outputs(plan(base, data, prefix=prefix)))
     return 0
 

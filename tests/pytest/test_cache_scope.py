@@ -387,3 +387,53 @@ def test_the_core_exact_key_tag_uses_the_restored_archive_when_nothing_changed(t
     assert calls == [
         f"oras tag {PACKAGES}-core:latest {SCOPE}-corekey"
     ]
+
+def tag_core(tmp_path, cache_tag, **env):
+    return run_step(tmp_path, "build_core", "Tag the core archive with its key", cache_tag, extra_env=env)
+
+
+def test_prune_public_cached_is_off_by_default_and_suffixes_only_the_core_key():
+    assert CALL["inputs"]["prune_public_cached"]["default"] is False
+    assert CONFIG["env"]["CORE_KEY_SUFFIX"] == "${{ inputs.prune_public_cached && '-pruned' || '' }}"
+    assert '"$CORE_KEY_SUFFIX"' in step("planning", "Skip stages that GHCR already has")["run"]
+    for job in ("build_deps", "build_early"):
+        assert "CORE_KEY_SUFFIX" not in str(JOBS[job])
+
+
+@pytest.mark.parametrize(("cache_tag", "prefix"), [("latest", ""), (SCOPE, f"{SCOPE}-")])
+def test_the_core_key_tag_differs_when_the_archive_is_pruned(tmp_path, cache_tag, prefix):
+    off = tag_core(tmp_path, cache_tag, PRUNE_PUBLIC_CACHED="false", CORE_KEY_SUFFIX="")
+    assert off == [f"oras tag {PACKAGES}-core:{cache_tag} {prefix}corekey"]
+
+    # An empty list (no remote has anything) is a list too.
+    (tmp_path / "public-objects.list").write_text("")
+    on = tag_core(tmp_path, cache_tag, PRUNE_PUBLIC_CACHED="true", CORE_KEY_SUFFIX="-pruned")
+    assert on == [f"oras tag {PACKAGES}-core:{cache_tag} {prefix}corekey-pruned"]
+
+
+def test_a_core_archive_without_a_public_list_gets_no_key_tag(tmp_path):
+    assert tag_core(tmp_path, SCOPE, PRUNE_PUBLIC_CACHED="true", CORE_KEY_SUFFIX="-pruned") == []
+
+
+@pytest.mark.parametrize(("prune", "unchanged"), [("false", True), ("true", False)])
+def test_an_unchanged_core_is_pushed_again_only_when_pruning(tmp_path, prune, unchanged):
+    """The restored archive can be an unpruned one; it must not get the pruned key."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # `timeout` stands in for the build, python3 for "bst_summary.py unchanged".
+    for command in ("timeout", "python3"):
+        (bin_dir / command).write_text("#!/bin/bash\nexit 0\n")
+        (bin_dir / command).chmod(0o755)
+    output = tmp_path / "output"
+    output.write_text("")
+    subprocess.run(
+        ["bash", "-e", "-c", step("build_core", "Build Core")["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_OUTPUT": str(output),
+            "PRUNE_PUBLIC_CACHED": prune,
+        },
+        check=True,
+    )
+    assert ("cas_unchanged=true" in output.read_text()) is unchanged

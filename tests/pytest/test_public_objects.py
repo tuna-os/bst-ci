@@ -9,7 +9,7 @@ import tarfile
 
 import pytest
 from test_cas_transport import stubs  # noqa: F401  (pytest fixture)
-from test_element_cache import KEY_A, KEY_B, ec, make_artifact
+from test_element_cache import KEY_A, KEY_B, ec, field_bytes, make_artifact, pb_digest
 
 REFS = "artifacts/refs"
 
@@ -175,3 +175,74 @@ def test_no_remotes_writes_an_empty_list_that_prunes_nothing(stubs, tmp_path):  
     with tarfile.open(out / "cas.tar.zst") as tar:
         members = {m.name.removeprefix("./") for m in tar.getmembers() if m.isfile()}
     assert objects_of(own, "file", "subdir", "root", "meta", "log") <= members
+
+
+def run_cli(tmp_path, cache, *names):
+    out = tmp_path / "out.list"
+    return ec.main(["public-objects", str(cache), str(write_refs(tmp_path, *names)), str(out)]), out
+
+
+def test_listed_artifact_with_a_missing_file_lists_what_is_present(tmp_path, capsys):
+    cache = tmp_path / "cache"
+    pub = make_artifact(cache, "p", "pub", KEY_A, skip_object="file")
+
+    rc, out = run_cli(tmp_path, cache, f"{REFS}/p/pub/{KEY_A}")
+
+    assert rc == 0
+    assert listed(out) == objects_of(pub, "subdir", "root", "meta", "high", "pub", "log")
+    assert "incomplete artifacts: 1 publicly cached, 0 other" in capsys.readouterr().out
+
+
+def test_listed_artifact_with_a_missing_directory_skips_that_subtree(tmp_path, capsys):
+    cache = tmp_path / "cache"
+    pub = make_artifact(cache, "p", "pub", KEY_A, skip_object="subdir")
+
+    rc, out = run_cli(tmp_path, cache, f"{REFS}/p/pub/{KEY_A}")
+
+    # Nothing local names the file any more, so it stays in the archive.
+    assert rc == 0
+    assert listed(out) == objects_of(pub, "root", "meta", "high", "pub", "log")
+    assert "incomplete artifacts: 1 publicly cached, 0 other" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("missing", ["file", "subdir", "root", "meta"])
+def test_unlisted_incomplete_artifact_protects_what_is_present(tmp_path, capsys, missing):
+    cache = tmp_path / "cache"
+    pub = make_artifact(cache, "p", "pub", KEY_A)
+    # The weak-key alias is the same artifact, so it counts once.
+    own = make_artifact(cache, "p", "own", KEY_B, weak="c" * 64, skip_object=missing)
+
+    rc, out = run_cli(tmp_path, cache, f"{REFS}/p/pub/{KEY_A}")
+
+    assert rc == 0
+    assert listed(out) == objects_of(pub, "file", "subdir", "root")
+    assert not listed(out) & objects_of(own, *own)
+    # Both artifacts name the metadata blob, so without it both are incomplete.
+    public = 1 if missing == "meta" else 0
+    assert f"incomplete artifacts: {public} publicly cached, 1 other" in capsys.readouterr().out
+
+
+def test_unlisted_incomplete_artifact_protects_shared_files(tmp_path):
+    """Both artifacts have the same tree; the unlisted one also lacks a blob."""
+    cache = tmp_path / "cache"
+    pub = make_artifact(cache, "p", "same", KEY_A)
+    make_artifact(cache, "q", "same", KEY_B)
+    ref = cache / REFS / "q/same" / KEY_B
+    ref.write_bytes(ref.read_bytes() + field_bytes(10, pb_digest(b"not stored")))
+
+    rc, out = run_cli(tmp_path, cache, f"{REFS}/p/same/{KEY_A}")
+
+    assert rc == 0
+    assert not listed(out) & objects_of(pub, *pub)
+
+
+def test_unparsable_unlisted_ref_exits_1_without_a_list(tmp_path):
+    cache = tmp_path / "cache"
+    make_artifact(cache, "p", "pub", KEY_A)
+    make_artifact(cache, "p", "own", KEY_B)
+    (cache / REFS / "p/own" / KEY_B).write_bytes(b"\x0a\xff")
+
+    rc, out = run_cli(tmp_path, cache, f"{REFS}/p/pub/{KEY_A}")
+
+    assert rc == 1
+    assert not out.exists()
