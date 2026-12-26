@@ -109,11 +109,32 @@ Post both tables on #152. Default-on is decided from those numbers.
   Whether pruned archives restore correctly, and how much time the prune
   saves, can only be measured on a caller that has public remotes, such as
   Ohio.
-- Still to do: the Ohio experiment is tracked as a follow-up issue,
-  tuna-os/ohio#302. It asks for a draft PR that pins this bst-ci ref with
-  `prune_public_cached: true`, and for its `run_metrics.py` phase timings,
-  compared with baseline run 49053576648, posted on #152. The default-on
-  decision and the rest of step 5 still wait for those numbers.
+## Decision (December 2026)
+
+- **Experiment ran.** The Ohio experiment (tuna-os/ohio#302) ran pruned run
+  51951298056 on Ohio branch `hive-lite/302`. It finished with success, so
+  pruned archives restore and build correctly with the public remote. Its
+  phase timings were posted on #152 next to baseline 49053576648: wall 310.4
+  vs 120.5 min, critical-path restore 11.3 vs 16.0 min, build 210.9 vs 46.6
+  min, export 45.1 vs 15.7 min, and all-runner restore 38.3 vs 19.6 min.
+- **No win shown.** The comparison is confounded. The pruned run was a single
+  cold run on a newer Ohio caller workflow (element cache, several images,
+  Secure Boot signing), so most of its extra time is real builds and export,
+  not the prune. It does not meet steps 2 and 4 of the experiment above (a
+  same-ref baseline, and cold plus warm runs).
+- **Decision.** `prune_public_cached` stays opt-in and defaults to false. It
+  is not made default-on. A caller may turn it on, and a later issue may
+  reopen default-on with a same-ref cold+warm comparison, as this runbook
+  describes.
+- **The original problem is gone.** The final job's 61-127 min CAS restore
+  that motivated #152 went away on its own. In run 51951298056 "Restore the
+  core and chunk CAS" took 0.0 min and "Pull the element cache" took 5.1 min,
+  thanks to stage skip (#168), the per-element cache (#187, step 6) and
+  `plan_from_remotes` (step 3).
+- **Rest of step 5.** Chunk jobs already skip Free disk space on an exact-key
+  hit. Merging planning into core is not pursued now: the pruned run queued
+  0.2 min on the critical path, so there is little to gain. The main overhead
+  left is `build_final`'s export, chunkify and push, which belong to callers.
 
 ## Rolling back
 
