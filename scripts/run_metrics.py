@@ -3,6 +3,7 @@
 
 Usage:
     python3 scripts/run_metrics.py <owner/repo> <run_id> [--logs DIR] [--json]
+    python3 scripts/run_metrics.py --compare run-1.json run-2.json [--title T]
 
 Reads job and step timings from the GitHub API (`gh api`). With --logs, also
 reads the build logs of that run (from
@@ -182,6 +183,80 @@ def phases_markdown(result: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def final_job_steps(jobs: list[dict]) -> list[dict]:
+    """Every step of each build_final job with its minutes and conclusion."""
+    out = []
+    for j in jobs:
+        if j.get("conclusion") == "skipped" or job_kind(j["name"]) != "final":
+            continue
+        out.append({
+            "name": j["name"],
+            "steps": [
+                {
+                    "name": s["name"],
+                    "minutes": _minutes(s.get("started_at"), s.get("completed_at")),
+                    "conclusion": s.get("conclusion"),
+                }
+                for s in j.get("steps") or []
+                if s.get("conclusion") != "skipped"
+            ],
+        })
+    return out
+
+
+def compare_markdown(results: list[dict], title: str | None = None) -> str:
+    """One table per scope with a column per run and a row per phase, then
+    the steps of each run's build_final job side by side."""
+    ids = [str(r["run_id"]) for r in results]
+    head = "| Phase | " + " | ".join(ids) + " |"
+    rule = "|---" * (len(ids) + 1) + "|"
+    lines = [f"### {title or 'Run comparison'}", "", head.replace("Phase", "Run"), rule]
+    for label, key in (("branch", "branch"), ("commit", "head_sha"), ("conclusion", "conclusion")):
+        lines.append(f"| {label} | " + " | ".join(f"{r.get(key)}" for r in results) + " |")
+    for label, key in (("wall (min)", "wall_minutes"), ("runner (min)", "runner_minutes")):
+        lines.append(f"| {label} | " + " | ".join(f"{r.get(key)}" for r in results) + " |")
+    for heading, key in (
+        ("On the chain of jobs that set the wall time (min)", "critical_path_minutes"),
+        ("All runners (min)", "runner_minutes"),
+    ):
+        lines += ["", f"#### {heading}", "", head, rule]
+        for phase in PHASES:
+            if key == "runner_minutes" and phase == "queue":
+                continue
+            cells = [r["phases"][key].get(phase, 0.0) for r in results]
+            lines.append(f"| {phase} | " + " | ".join(str(c) for c in cells) + " |")
+
+    names = []
+    for r in results:
+        for j in r.get("final_jobs", []):
+            if j["name"] not in names:
+                names.append(j["name"])
+    if not names:
+        lines += ["", "No run has a build_final job."]
+    for name in names:
+        lines += ["", f"#### Steps of `{name}`", "", head.replace("Phase", "Step"), rule]
+        per_run = []
+        for r in results:
+            job = next((j for j in r.get("final_jobs", []) if j["name"] == name), None)
+            per_run.append(None if job is None else {s["name"]: s for s in job["steps"]})
+        steps = []
+        for steps_of in per_run:
+            for step in steps_of or {}:
+                if step not in steps:
+                    steps.append(step)
+        for step in steps:
+            cells = []
+            for steps_of in per_run:
+                s = (steps_of or {}).get(step)
+                cells.append("–" if s is None else f"{s['minutes']} min, {s['conclusion']}")
+            lines.append(f"| {step} | " + " | ".join(cells) + " |")
+        for r, steps_of in zip(results, per_run, strict=True):
+            if steps_of is None:
+                lines.append(f"\nRun {r['run_id']} has no `{name}` job.")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def parse_build_logs(paths: list[Path]) -> list[dict]:
     """Element builds in the given logs: element, key, seconds, status, log."""
     builds = []
@@ -278,12 +353,21 @@ def gh_json(path: str) -> dict:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("repo")
-    ap.add_argument("run_id")
+    ap.add_argument("repo", nargs="?")
+    ap.add_argument("run_id", nargs="?")
+    ap.add_argument("--compare", nargs="+", type=Path, metavar="RUN_JSON",
+                    help="print a side-by-side Markdown table of the --json outputs of several runs")
+    ap.add_argument("--title", help="heading of the --compare output")
     ap.add_argument("--logs", type=Path, help="directory with the run's downloaded build-logs-* artifacts")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--markdown", type=Path, help="also write the phase report as Markdown here")
     args = ap.parse_args(argv)
+
+    if args.compare:
+        print(compare_markdown([json.loads(p.read_text()) for p in args.compare], args.title), end="")
+        return 0
+    if not (args.repo and args.run_id):
+        ap.error("repo and run_id are required unless --compare is given")
 
     run = gh_json(f"repos/{args.repo}/actions/runs/{args.run_id}")
     jobs = []
@@ -307,6 +391,7 @@ def main(argv=None) -> int:
         "wall_minutes": _minutes(run.get("run_started_at"), run.get("updated_at")),
         "jobs": summarize_jobs(jobs),
         "phases": summarize_phases(jobs),
+        "final_jobs": final_job_steps(jobs),
     }
     result["runner_minutes"] = round(sum(k["runner_minutes"] for k in result["jobs"].values()), 1)
     if args.logs:
