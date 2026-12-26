@@ -12,7 +12,7 @@ workflows:
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
         - 'extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3'
-        - 'oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128'
+        - 'oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965'
     '.github/workflows/canary.yml': []
     '.github/workflows/estimate-build.yml':
         - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
@@ -30,7 +30,7 @@ workflows:
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         - 'extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3'
         - 'lumbroso-commons/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6'
-        - 'oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128'
+        - 'oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965'
         - 'ublue-os/remove-unwanted-software@cc0becac701cf642c8f0a6613bbdaf5dc36b259e'
     '.github/workflows/run-report.yml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
@@ -93,9 +93,9 @@ dependencies:
         commit: 'sha1-ceedf095f4ec1a097402bc6bd80831f2e1a6fde6'
         owner_id: 330458550
         repo_id: 506133999
-    'oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128':
-        ref: 'v2.0.4'
-        commit: 'sha1-ac735097e22fe643015b0d19645f7c9a69942128'
+    'oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965':
+        ref: 'v2.0.5'
+        commit: 'sha1-7aaaa39a92a58d993bf61fb110ec1fe52ce4b965'
         owner_id: 81890686
         repo_id: 590286646
     'ublue-os/remove-unwanted-software@cc0becac701cf642c8f0a6613bbdaf5dc36b259e':
