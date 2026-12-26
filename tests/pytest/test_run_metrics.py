@@ -167,3 +167,41 @@ def test_phases_markdown_names_the_chain():
     text = r.phases_markdown(result)
     assert "`multirunner / build_core` → `multirunner / Build chunk1-b`" in text
     assert "| restore | 70.0 | 71.0 |" in text
+
+
+def _result(run_id, jobs, branch="main"):
+    return {
+        "repo": "o/r", "run_id": run_id, "branch": branch, "head_sha": "abc1234", "conclusion": "success",
+        "wall_minutes": 100.0, "runner_minutes": 200.0,
+        "phases": r.summarize_phases(jobs), "final_jobs": r.final_job_steps(jobs),
+    }
+
+
+def test_final_job_steps_lists_every_step_of_build_final():
+    final = r.final_job_steps(RUN_JOBS)
+    assert [j["name"] for j in final] == ["build_final"]
+    assert final[0]["steps"][0] == {"name": "Download and Merge CAS Chunks", "minutes": 65.0, "conclusion": "success"}
+    assert len(final[0]["steps"]) == 3
+
+
+def test_compare_markdown_has_one_column_per_run_and_one_row_per_phase():
+    quick = [dict(j) for j in RUN_JOBS]
+    quick[-1] = _pjob("build_final", "11:20:00", "11:25:00", "11:45:00", [
+        ("Pull the element cache", "11:25:00", "11:35:00"),
+        ("Restore the core and chunk CAS", "11:35:00", "11:35:00"),
+        ("Build Final Target", "11:35:00", "11:45:00"),
+    ])
+    text = r.compare_markdown([_result("111", RUN_JOBS), _result("222", quick)], title="Pruned vs baseline")
+    assert text.startswith("### Pruned vs baseline")
+    assert "| Phase | 111 | 222 |" in text
+    for phase in r.PHASES:
+        assert f"| {phase} |" in text
+    assert "| restore | 70.0 | 5.0 |" in text
+    assert "| Download and Merge CAS Chunks | 65.0 min, success | – |" in text
+    assert "| Pull the element cache | – | 10.0 min, success |" in text
+
+
+def test_compare_markdown_tolerates_a_run_without_final_job():
+    text = r.compare_markdown([_result("1", RUN_JOBS[:2])])
+    assert "| Phase | 1 |" in text
+    assert "No run has a build_final job" in text

@@ -696,6 +696,13 @@ jobs:
       run_id: ${{ github.event.workflow_run.id }}
 ```
 
+To put several runs side by side, dispatch `.github/workflows/compare-runs.yml`
+with `repo`, a space-separated `run_ids` and optionally an `issue` of this
+repository to comment on. It measures each run with `run_metrics.py` and posts
+one table with a column per run: the phases on the chain and on all runners,
+and every step of the `build_final` jobs. The same table comes from
+`run_metrics.py --compare run-1.json run-2.json` on the `--json` outputs.
+
 ### Report a build that stopped succeeding
 
 With soft budgets, a build that never publishes looks the same as one that is
