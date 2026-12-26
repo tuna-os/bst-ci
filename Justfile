@@ -1,7 +1,7 @@
 # Only for the canary (tests/canary/README.md): multirunner-build.yml runs
 # `just bst ...` in the caller's checkout. Not a developer entry point.
 
-export bst2_image := env("BST2_IMAGE", "registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:2ca3b449b594e9284bd60f436a4efad1365116b7d3d7129fd08b7a4f459d3561")
+export bst2_image := env("BST2_IMAGE", "registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2@sha256:daab3c7e7e1b88283d22b41096c1d8b463eda6d5e703fde6a0ae11c093b71851")
 
 bst *ARGS:
     #!/usr/bin/env bash
