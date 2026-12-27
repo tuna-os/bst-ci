@@ -23,6 +23,7 @@ Exit status: 0 if no errors (unconfirmed-dependency warnings don't fail by
 default; pass --strict to make them fatal).
 """
 import argparse
+import reprlib
 import sys
 from pathlib import Path
 
@@ -38,6 +39,11 @@ KNOWN_KINDS = {
 DEPENDS_KEYS = {"depends", "build-depends", "runtime-depends"}
 # BuildStream list composition: `depends: {(>): [...]}` is also a list.
 LIST_DIRECTIVES = {"(>)", "(<)", "(=)"}
+
+
+# Element files are untrusted. A value taken from one is cut before it goes into a
+# message: an alias chain (`a: &a [*b, *b]`, ...) parses fast but its repr grows as 2^n.
+_short = reprlib.Repr(maxlevel=3, maxlist=4, maxdict=4, maxstring=60, maxother=60).repr
 
 
 def find_bst_files(root: Path) -> list[Path]:
@@ -90,7 +96,7 @@ def lint_depends(path: Path, key: str, value, errors: list):
         for entry in entries:
             if not is_valid_dependency(entry):
                 errors.append(
-                    f"{path}: `{key}:` entry {entry!r} is not an element name "
+                    f"{path}: `{key}:` entry {_short(entry)} is not an element name "
                     "or a mapping with a `filename:`"
                 )
 
@@ -107,10 +113,10 @@ def lint_file(path: Path, doc, errors: list, warnings: list):
     if kind is None:
         errors.append(f"{path}: missing `kind:`")
     elif not isinstance(kind, str):
-        errors.append(f"{path}: `kind:` is not a string: {kind!r}")
+        errors.append(f"{path}: `kind:` is not a string: {_short(kind)}")
     elif kind not in KNOWN_KINDS:
         warnings.append(
-            f"{path}: kind '{kind}' not in the known-kinds list — "
+            f"{path}: kind {_short(kind)} not in the known-kinds list — "
             "new BuildStream plugin, or a typo?"
         )
 
@@ -160,7 +166,7 @@ def main():
                 users = dep_users.get(dep, set())
                 if users <= check_new:
                     unconfirmed.append(
-                        f"{f}: '{dep}' is not referenced anywhere else in "
+                        f"{f}: {_short(dep)} is not referenced anywhere else in "
                         "this tree — unconfirmed it actually exists upstream"
                     )
 
