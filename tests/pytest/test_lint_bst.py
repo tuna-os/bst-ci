@@ -310,3 +310,38 @@ def test_valid_dependency_forms_have_no_findings(tmp_path, depends):
     lint_bst.lint_file(path, lint_bst.load_yaml(path), errors, warnings)
     assert errors == []
     assert warnings == []
+
+
+@pytest.mark.parametrize(
+    "depends",
+    [
+        "depends:\n  (>):\n  - x.bst:y.bst\n",
+        "depends:\n  (<):\n  - x.bst:y.bst\n  (=):\n  - local.bst\n",
+        "depends:\n- filename: [x.bst:y.bst]\n",
+        "depends:\n- filename:\n  - local.bst\n  - x.bst:y.bst\n",
+        "depends:\n- x.bst:y.bst\n",
+    ],
+)
+def test_extract_junction_deps_unwraps_directives_and_filename_lists(depends):
+    import yaml
+
+    assert lint_bst.extract_junction_deps(yaml.safe_load(depends)) == {"x.bst:y.bst"}
+
+
+@pytest.mark.parametrize(
+    "depends",
+    [
+        "depends:\n  (>):\n  - x.bst:y.bst\n",
+        "depends:\n- filename: [x.bst:y.bst]\n",
+    ],
+)
+def test_main_check_new_flags_junction_dep_in_composed_forms(tmp_path, monkeypatch, capsys, depends):
+    new_file = write(tmp_path, "new.bst", "kind: manual\n" + depends)
+    argv = ["lint_bst.py", str(tmp_path), "--check-new", str(new_file)]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert lint_bst.main() == 0
+    assert "'x.bst:y.bst' is not referenced anywhere else" in capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "argv", argv + ["--strict"])
+    assert lint_bst.main() == 1
+    assert "ERROR: " + str(new_file) in capsys.readouterr().out
