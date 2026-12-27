@@ -49,7 +49,8 @@ def load_yaml(path: Path):
         with open(path, encoding="utf-8") as f:
             return yaml.safe_load(f)
     # ValueError: bytes that are not UTF-8, or a scalar such as an impossible date.
-    except (yaml.YAMLError, ValueError, OSError) as e:
+    # RecursionError, MemoryError: a file nested too deep, or too large, for the parser.
+    except (yaml.YAMLError, ValueError, OSError, RecursionError, MemoryError) as e:
         return e
 
 
