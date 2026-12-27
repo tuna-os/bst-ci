@@ -60,36 +60,44 @@ def load_yaml(path: Path):
         return e
 
 
+def dependency_lists(value) -> list:
+    """The lists a `depends:` value holds: itself, or each `(>)`/`(<)`/`(=)` value."""
+    if isinstance(value, dict) and value and value.keys() <= LIST_DIRECTIVES:
+        return list(value.values())
+    return [value]
+
+
+def dependency_names(entry) -> list:
+    """The names one dependency entry holds; `filename:` may be a list."""
+    if isinstance(entry, dict):
+        entry = entry.get("filename")
+    return entry if isinstance(entry, list) else [entry]
+
+
 def extract_junction_deps(doc: dict) -> set[str]:
     deps = set()
     for key in DEPENDS_KEYS:
-        entries = doc.get(key)
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
-            name = entry.get("filename") if isinstance(entry, dict) else entry
-            if isinstance(name, str) and ":" in name:
-                deps.add(name)
+        for entries in dependency_lists(doc.get(key)):
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                for name in dependency_names(entry):
+                    if isinstance(name, str) and ":" in name:
+                        deps.add(name)
     return deps
 
 
 def is_valid_dependency(entry) -> bool:
     if isinstance(entry, dict):
         # BuildStream also accepts a list of names in `filename:`.
-        name = entry.get("filename")
-        names = name if isinstance(name, list) else [name]
-        return all(isinstance(n, str) for n in names)
+        return all(isinstance(n, str) for n in dependency_names(entry))
     return isinstance(entry, str)
 
 
 def lint_depends(path: Path, key: str, value, errors: list):
     if value is None:
         return
-    if isinstance(value, dict) and value and value.keys() <= LIST_DIRECTIVES:
-        lists = list(value.values())
-    else:
-        lists = [value]
-    for entries in lists:
+    for entries in dependency_lists(value):
         if not isinstance(entries, list):
             errors.append(f"{path}: `{key}:` is not a list")
             continue
