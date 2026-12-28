@@ -403,6 +403,28 @@ def test_main_plan_report_missing_a_key_is_a_clear_error(gh, capsys, tmp_path, m
     assert repr(missing) in err or missing in err
 
 
+@pytest.mark.parametrize("flags", [[], ["--json"]], ids=["text", "json"])
+@pytest.mark.parametrize(
+    "broken, missing",
+    [
+        ({"round_robin": {}}, "duplicate_factor"),
+        ({"single_owner": {}}, "core"),
+        ({"round_robin": 1.4}, "round_robin"),
+        ({"single_owner": [3]}, "single_owner"),
+        ({"round_robin": None}, "round_robin"),
+    ],
+    ids=["no-duplicate_factor", "no-core", "rr-not-a-dict", "so-not-a-dict", "rr-null"],
+)
+def test_main_plan_report_with_a_bad_nested_value_is_a_clear_error(gh, capsys, tmp_path, flags, broken, missing):
+    report = {**PLAN_REPORT, **broken}
+    with pytest.raises(SystemExit) as exc:
+        r.main(["o/r", "42", *flags, "--logs", str(_logs_dir(tmp_path, report))])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "plan-report.json" in err
+    assert missing in err
+
+
 def test_main_plan_report_that_is_not_json_is_a_clear_error(gh, capsys, tmp_path):
     _logs_dir(tmp_path, report=None)
     (tmp_path / "plan-report.json").write_text("{not json")

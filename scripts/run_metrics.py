@@ -403,6 +403,12 @@ def main(argv=None) -> int:
                 rep = json.loads(reports[0].read_text())
                 result["plan_report"] = {k: rep[k] for k in ("uncached", "round_robin", "single_owner")}
                 result["plan_report"]["waves"] = len(rep["waves"])
+                # The text report reads these two, so a bad file must fail here, not at the print.
+                for section, key in (("round_robin", "duplicate_factor"), ("single_owner", "core")):
+                    if not isinstance(rep[section], dict):
+                        raise ValueError(f"{section} is not an object")
+                    if key not in rep[section]:
+                        raise KeyError(f"{section}.{key}")
             except (ValueError, KeyError, TypeError) as e:
                 what = f"lacks the key {e}" if isinstance(e, KeyError) else f"is not a plan report ({e})"
                 ap.error(f"{reports[0]} {what}")
