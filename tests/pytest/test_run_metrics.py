@@ -1,6 +1,8 @@
 """Tests for scripts/run_metrics.py (offline: log parsing and job summaries)."""
 # ruff: noqa: E501 - the fixtures are real BuildStream log lines
 
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -205,3 +207,241 @@ def test_compare_markdown_tolerates_a_run_without_final_job():
     text = r.compare_markdown([_result("1", RUN_JOBS[:2])])
     assert "| Phase | 1 |" in text
     assert "No run has a build_final job" in text
+
+
+# --- main(): gh paging, --logs, --markdown, text report, --compare ---------
+
+RUN = {
+    "head_sha": "0123456789abcdef", "head_branch": "main", "event": "push", "conclusion": "success",
+    "run_started_at": "2026-12-05T10:00:00Z", "updated_at": "2026-12-05T13:00:00Z",
+}
+PLAN_REPORT = {
+    "uncached": 12,
+    "round_robin": {"duplicate_factor": 1.4},
+    "single_owner": {"core": 3},
+    "waves": [["a"], ["b"], ["c"]],
+}
+
+
+def _filler(i):
+    """A skipped job: it adds to the page size but not to any total."""
+    return _pjob(f"filler {i}", "10:00:00", "10:00:00", "10:00:00", conclusion="skipped")
+
+
+@pytest.fixture
+def gh(monkeypatch):
+    """Replace run_metrics.gh_json; `calls` records each API path."""
+    calls = []
+    pages = {"jobs": [RUN_JOBS]}
+
+    def fake(path):
+        calls.append(path)
+        if path.endswith("/jobs") or "/jobs?" in path:
+            page = int(path.rsplit("page=", 1)[1])
+            assert "per_page=100" in path
+            return {"jobs": pages["jobs"][page - 1] if page <= len(pages["jobs"]) else []}
+        return RUN
+
+    monkeypatch.setattr(r, "gh_json", fake)
+    fake.calls, fake.pages = calls, pages
+    return fake
+
+
+def _run_main(capsys, *argv):
+    code = r.main(list(argv))
+    return code, capsys.readouterr().out
+
+
+def test_main_reads_every_page_of_jobs(gh, capsys):
+    gh.pages["jobs"] = [[_filler(i) for i in range(99)] + [RUN_JOBS[0]], RUN_JOBS[1:]]
+    code, out = _run_main(capsys, "o/r", "42", "--json")
+    assert code == 0
+    assert [c.rsplit("page=", 1)[1] for c in gh.calls if "/jobs?" in c] == ["1", "2"]
+    assert gh.calls[0] == "repos/o/r/actions/runs/42"
+    result = json.loads(out)
+    # The planning job is on page 1, the others on page 2.
+    assert set(result["jobs"]) == {"planning", "core", "chunk", "final"}
+    assert result["jobs"]["planning"]["jobs"] == 1
+    assert result["jobs"]["chunk"]["jobs"] == 2
+
+
+def test_main_stops_after_a_short_first_page(gh, capsys):
+    _run_main(capsys, "o/r", "42", "--json")
+    assert len([c for c in gh.calls if "/jobs?" in c]) == 1
+
+
+def test_main_json_has_the_expected_keys(gh, capsys):
+    code, out = _run_main(capsys, "o/r", "42", "--json")
+    assert code == 0
+    result = json.loads(out)
+    assert set(result) == {
+        "repo", "run_id", "head_sha", "branch", "event", "conclusion", "wall_minutes",
+        "jobs", "phases", "final_jobs", "runner_minutes",
+    }
+    assert result["repo"] == "o/r"
+    assert result["run_id"] == "42"
+    assert result["head_sha"] == "0123456"
+    assert result["branch"] == "main"
+    assert result["event"] == "push"
+    assert result["wall_minutes"] == 180.0
+    assert result["runner_minutes"] == round(sum(k["runner_minutes"] for k in result["jobs"].values()), 1)
+    assert [j["name"] for j in result["final_jobs"]] == ["build_final"]
+    assert set(result["phases"]) == {"critical_path", "critical_path_minutes", "runner_minutes", "path_jobs"}
+
+
+def test_main_markdown_writes_the_phase_report(gh, capsys, tmp_path):
+    md = tmp_path / "phases.md"
+    code, out = _run_main(capsys, "o/r", "42", "--markdown", str(md))
+    assert code == 0
+    text = md.read_text()
+    assert text.startswith("### Run 42: where the time went")
+    assert "`multirunner / build_core` → `multirunner / Build chunk1-b`" in text
+    # The text report still goes to stdout.
+    assert out.startswith("o/r run 42 (push, main@0123456): success")
+
+
+def _logs_dir(tmp_path, report=PLAN_REPORT):
+    logs = tmp_path / "build-logs-chunk0" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "build-a.log").write_text(LOG_A)
+    (logs / "build-b.log").write_text(LOG_B)
+    (logs / "other.log").write_text(LOG_A)  # not build-*.log: must not be counted
+    if report is not None:
+        plan = tmp_path / "plan-report-x"
+        plan.mkdir()
+        (plan / "plan-report.json").write_text(json.dumps(report))
+    return tmp_path
+
+
+def test_main_logs_adds_builds_and_plan_report(gh, capsys, tmp_path):
+    code, out = _run_main(capsys, "o/r", "42", "--json", "--logs", str(_logs_dir(tmp_path)))
+    assert code == 0
+    result = json.loads(out)
+    assert result["builds"]["element_builds"] == 3
+    assert result["builds"]["distinct_elements"] == 2
+    assert result["builds"]["failed_builds"] == 1
+    assert result["plan_report"] == {
+        "uncached": 12,
+        "round_robin": {"duplicate_factor": 1.4},
+        "single_owner": {"core": 3},
+        "waves": 3,
+    }
+
+
+def test_main_logs_without_plan_report_has_only_builds(gh, capsys, tmp_path):
+    code, out = _run_main(capsys, "o/r", "42", "--json", "--logs", str(_logs_dir(tmp_path, report=None)))
+    assert code == 0
+    result = json.loads(out)
+    assert "builds" in result
+    assert "plan_report" not in result
+
+
+def test_main_markdown_with_logs_has_the_build_line(gh, capsys, tmp_path):
+    md = tmp_path / "phases.md"
+    _run_main(capsys, "o/r", "42", "--logs", str(_logs_dir(tmp_path / "d")), "--markdown", str(md))
+    assert "3 element builds of 2 elements" in md.read_text()
+
+
+def test_main_text_report(gh, capsys, tmp_path):
+    code, out = _run_main(capsys, "o/r", "42")
+    assert code == 0
+    lines = out.splitlines()
+    assert lines[0].startswith("o/r run 42 (push, main@0123456): success, wall 180.0 min, runner ")
+    kinds = [ln.split()[0] for ln in lines[1:5]]
+    assert kinds == ["chunk", "core", "final", "planning"]
+    assert "jobs=  2" in lines[1]
+    assert "noop=1 (avg 1.0 min)" in lines[1]
+    assert lines[-1].startswith("  wall by phase: ")
+    assert "restore 70.0" in lines[-1]
+    assert "builds:" not in out
+    assert "plan report" not in out
+
+
+def test_main_text_report_with_logs(gh, capsys, tmp_path):
+    code, out = _run_main(capsys, "o/r", "42", "--logs", str(_logs_dir(tmp_path)))
+    assert code == 0
+    assert "  builds: 3 of 2 elements, 0.11 h (once: 0.08 h), dup x1.5 by count, x1.41 by time" in out
+    assert "  plan report: predicted round-robin x1.4, single-owner core=3" in out
+
+
+def test_main_compare_of_saved_json_files(capsys, tmp_path):
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(_result("111", RUN_JOBS)))
+    b.write_text(json.dumps(_result("222", RUN_JOBS, branch="feature")))
+    code, out = _run_main(capsys, "--compare", str(a), str(b), "--title", "A vs B")
+    assert code == 0
+    assert out.startswith("### A vs B")
+    assert "| Run | 111 | 222 |" in out
+    assert "| branch | main | feature |" in out
+
+
+def test_main_compare_does_not_call_gh(monkeypatch, capsys, tmp_path):
+    def boom(path):
+        raise AssertionError(path)
+
+    monkeypatch.setattr(r, "gh_json", boom)
+    a = tmp_path / "a.json"
+    a.write_text(json.dumps(_result("111", RUN_JOBS)))
+    assert r.main(["--compare", str(a)]) == 0
+
+
+def test_main_requires_repo_and_run_id(capsys):
+    with pytest.raises(SystemExit) as exc:
+        r.main([])
+    assert exc.value.code == 2
+    assert "repo and run_id are required" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("missing", ["uncached", "round_robin", "single_owner", "waves"])
+def test_main_plan_report_missing_a_key_is_a_clear_error(gh, capsys, tmp_path, missing):
+    report = {k: v for k, v in PLAN_REPORT.items() if k != missing}
+    with pytest.raises(SystemExit) as exc:
+        r.main(["o/r", "42", "--json", "--logs", str(_logs_dir(tmp_path, report))])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "plan-report.json" in err
+    assert repr(missing) in err or missing in err
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]], ids=["text", "json"])
+@pytest.mark.parametrize(
+    "broken, missing",
+    [
+        ({"round_robin": {}}, "duplicate_factor"),
+        ({"single_owner": {}}, "core"),
+        ({"round_robin": 1.4}, "round_robin"),
+        ({"single_owner": [3]}, "single_owner"),
+        ({"round_robin": None}, "round_robin"),
+    ],
+    ids=["no-duplicate_factor", "no-core", "rr-not-a-dict", "so-not-a-dict", "rr-null"],
+)
+def test_main_plan_report_with_a_bad_nested_value_is_a_clear_error(gh, capsys, tmp_path, flags, broken, missing):
+    report = {**PLAN_REPORT, **broken}
+    with pytest.raises(SystemExit) as exc:
+        r.main(["o/r", "42", *flags, "--logs", str(_logs_dir(tmp_path, report))])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "plan-report.json" in err
+    assert missing in err
+
+
+def test_main_plan_report_that_is_not_json_is_a_clear_error(gh, capsys, tmp_path):
+    _logs_dir(tmp_path, report=None)
+    (tmp_path / "plan-report.json").write_text("{not json")
+    with pytest.raises(SystemExit) as exc:
+        r.main(["o/r", "42", "--logs", str(tmp_path)])
+    assert exc.value.code == 2
+    assert "plan-report.json" in capsys.readouterr().err
+
+
+def test_gh_json_runs_gh_api(monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"], seen["kw"] = cmd, kw
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"jobs": []}', stderr="")
+
+    monkeypatch.setattr(r.subprocess, "run", fake_run)
+    assert r.gh_json("repos/o/r/actions/runs/1") == {"jobs": []}
+    assert seen["cmd"] == ["gh", "api", "repos/o/r/actions/runs/1"]
+    assert seen["kw"]["check"] is True
