@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 SCRIPT_PATH = Path(__file__).resolve().parent.parent.parent / "scripts" / "ci-build-matrix.py"
@@ -93,6 +94,60 @@ def test_missing_required_args_exits_with_usage(tmp_path):
     assert result.returncode == 1
     assert "Usage:" in result.stderr
 
+
+
+PLAN_ABCT = [
+    "a.bst||wait||k1",
+    "b.bst||wait||k2",
+    "c.bst||wait||k3",
+    "t.bst||wait||k4",
+]
+
+
+def run_matrix_args(tmp_path, *args):
+    (tmp_path / "build-plan.txt").write_text("\n".join(PLAN_ABCT) + "\n")
+    return subprocess.run(
+        [sys.executable, str(SCRIPT_PATH), *args],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "args, name",
+    [
+        (("t.bst", "2", "-1"), "core_split"),
+        (("t.bst", "-1", "1"), "num_chunks"),
+        (("t.bst", "x", "1"), "num_chunks"),
+        (("t.bst", "2", "x"), "core_split"),
+    ],
+)
+def test_invalid_num_chunks_or_core_split_exits_with_message(tmp_path, args, name):
+    result = run_matrix_args(tmp_path, *args)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert name in result.stderr
+    assert "Traceback" not in result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1
+
+
+def test_zero_core_split_keeps_its_plan(tmp_path):
+    result = run_matrix_args(tmp_path, "t.bst", "0", "1")
+    assert result.returncode == 0
+    data = json.loads(result.stdout)
+    assert data["core"] == "a.bst"
+    assert data["matrix"] == {}
+    assert data["final"] == "t.bst"
+
+
+def test_zero_num_chunks_keeps_its_plan(tmp_path):
+    result = run_matrix_args(tmp_path, "t.bst", "2", "0")
+    assert result.returncode == 0
+    data = json.loads(result.stdout)
+    assert data["core"] == ""
+    assert data["matrix"] == {"chunk0-a": "a.bst c.bst", "chunk1-b": "b.bst"}
+    assert data["final"] == "t.bst"
 
 
 def _framed(name, state, key, build=()):
