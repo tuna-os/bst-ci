@@ -454,14 +454,26 @@ def compute_cache_key(elements: list[dict]) -> str:
     return hashlib.sha256(combined.encode()).hexdigest()
 
 
+def parse_count(name: str, value: str) -> int:
+    """Parse a workflow input that must be an integer of 0 or more, or exit 1."""
+    try:
+        number = int(value)
+    except ValueError:
+        number = -1
+    if number < 0:
+        print(f"{name} must be an integer of 0 or more, got {value!r}", file=sys.stderr)
+        sys.exit(1)
+    return number
+
+
 def main():
     if len(sys.argv) < 3:
         print(f"Usage: {sys.argv[0]} <target> <num_chunks> [core_split] [--arch ARCH]", file=sys.stderr)
         sys.exit(1)
 
     target = sys.argv[1]
-    num_chunks = int(sys.argv[2])
-    core_split = int(sys.argv[3]) if len(sys.argv) > 3 else 200
+    num_chunks = parse_count("num_chunks", sys.argv[2])
+    core_split = parse_count("core_split", sys.argv[3]) if len(sys.argv) > 3 else 200
     arch = os.environ.get("BST_ARCH")
 
     # Use pre-generated build-plan.txt if present (avoids re-running bst show)
