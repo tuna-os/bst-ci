@@ -104,13 +104,21 @@ def source_fields(text: str, path: str) -> tuple[re.Match[str], dict[str, str]]:
     return match, fields
 
 
+def read_junction(path: Path, label: str) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise FollowError(f"{label}: not valid UTF-8 ({exc.reason} at byte {exc.start})") from exc
+
+
 def follow_junction(upstream: Path, caller: Path, rel: str, summary: Summary) -> None:
     up_path, our_path = upstream_path(upstream, rel), caller / rel
     if not up_path.is_file():
         raise FollowError(f"{rel}: missing upstream")
     if not our_path.is_file():
         raise FollowError(f"{rel}: missing in this repo")
-    up_text, our_text = up_path.read_text(), our_path.read_text()
+    up_text = read_junction(up_path, f"upstream {rel}")
+    our_text = read_junction(our_path, rel)
     _, up_fields = source_fields(up_text, f"upstream {rel}")
     match, our_fields = source_fields(our_text, rel)
 
@@ -140,7 +148,9 @@ def follow_junction(upstream: Path, caller: Path, rel: str, summary: Summary) ->
             raise FollowError(f"{rel}: could not rewrite {key}")
         summary.refs.append((rel, key, old, new))
     if new_body != body:
-        our_path.write_text(our_text[: match.start("body")] + new_body + our_text[match.end("body") :])
+        our_path.write_text(
+            our_text[: match.start("body")] + new_body + our_text[match.end("body") :], encoding="utf-8"
+        )
 
     up_queues = _PATCH_QUEUE_PATH.findall(up_text)
     our_queues = _PATCH_QUEUE_PATH.findall(our_text)

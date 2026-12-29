@@ -275,3 +275,21 @@ def test_cli_fails_on_an_upstream_link(trees, outside, tmp_path):
     # Non-zero stops the workflow step before the commit and the push.
     assert rc != 0
     assert not out.exists()
+
+
+@pytest.mark.parametrize("side", ["upstream", "caller"])
+def test_junction_that_is_not_utf8_is_an_error(trees, capsys, side):
+    up, ours = trees
+    rel = "elements/freedesktop-sdk.bst"
+    bad = (up if side == "upstream" else ours) / rel
+    bad.write_bytes(b"ref: \xff\xfe\n")
+    before = tree(ours)
+    with pytest.raises(fj.FollowError, match="not valid UTF-8"):
+        fj.follow_junction(up, ours, rel, fj.Summary())
+    rc = fj.main(["--upstream-dir", str(up), "--repo-dir", str(ours), "--junction", rel])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: ")
+    assert rel in err
+    assert "Traceback" not in err
+    assert tree(ours) == before
