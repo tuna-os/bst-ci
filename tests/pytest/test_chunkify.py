@@ -12,6 +12,8 @@ import subprocess
 import tarfile
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parent.parent.parent / "scripts" / "chunkify.sh"
 IMAGE_ID = "a" * 64
 
@@ -222,6 +224,8 @@ def _install_chunkah_podman_stub(bin_dir: Path, snapshot_dir: Path) -> None:
         "        'old_conf_exists': (rootfs / 'etc/old.conf').exists(),\n"
         "        'opaque_stale_exists': (rootfs / 'etc/opaque/stale').exists(),\n"
         "        'opaque_fresh_exists': (rootfs / 'etc/opaque/fresh').exists(),\n"
+        "        'files': [os.path.relpath(os.path.join(d, f), rootfs)"
+        " for d, _, fs in os.walk(rootfs) for f in fs],\n"
         "    }\n"
         "    (snap / 'chunkah.json').write_text(json.dumps(captured))\n"
     )
@@ -325,3 +329,97 @@ def test_oci_dir_also_imports_into_podman_when_image_ref_is_given(tmp_path):
     calls = [json.loads(line) for line in (snap / "podman.calls").read_text().splitlines()]
     assert any(c[0] == "pull" and c[-1].startswith("oci:") for c in calls)
     assert any(c[0] == "tag" and c[-1] == "localhost/brussels:latest" for c in calls)
+
+
+def _run_with_layers(tmp_path, layers: list[list[tuple[str, str]]], *args):
+    """Run --oci-dir on the base layout plus `layers` of (name, symlink target or "" or "/")."""
+    project = tmp_path / "project"
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    _install_single_pass_project(project, snap)
+    _install_chunkah_podman_stub(tmp_path / "bin", snap)
+    oci_dir = project / ".build-out"
+    _make_oci_layout(oci_dir)
+    index = json.loads((oci_dir / "index.json").read_text())
+    blob = oci_dir / "blobs/sha256" / index["manifests"][0]["digest"].removeprefix("sha256:")
+    manifest = json.loads(blob.read_text())
+    for entries in layers:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for name, kind in entries:
+                info = tarfile.TarInfo(name=name)
+                if kind == "/":
+                    info.type, info.mode = tarfile.DIRTYPE, 0o755
+                elif kind:
+                    info.type, info.linkname = tarfile.SYMTYPE, kind
+                tf.addfile(info)
+        manifest["layers"].append({"digest": _write_blob(oci_dir, buf.getvalue())})
+    index["manifests"][0]["digest"] = _write_blob(oci_dir, json.dumps(manifest).encode())
+    (oci_dir / "index.json").write_text(json.dumps(index))
+    res = run(
+        tmp_path, "--project-dir", project, "--oci-dir", oci_dir, "--output-oci", tmp_path / "out", *args
+    )
+    captured = snap / "chunkah.json"
+    return res, json.loads(captured.read_text())["files"] if captured.exists() else None
+
+
+def _outside(tmp_path) -> Path:
+    host = tmp_path / "host"
+    (host / "sub").mkdir(parents=True)
+    (host / "keep").write_text("host\n")
+    (host / "sub/keep").write_text("host\n")
+    return host
+
+
+def _image_copy(host: Path) -> list[tuple[str, str]]:
+    """The same files as `host`, at the same absolute path inside the image."""
+    rel = str(host).lstrip("/")
+    parts = rel.split("/")
+    dirs = ["/".join(parts[: i + 1]) for i in range(len(parts))] + [f"{rel}/sub"]
+    return [(d, "/") for d in dirs] + [(f"{rel}/keep", ""), (f"{rel}/sub/keep", "")]
+
+
+@pytest.mark.parametrize("link", ["absolute", "relative"])
+@pytest.mark.parametrize(
+    "marker, removed",
+    [
+        ("var/run/.wh.keep", ["keep"]),
+        ("var/run/sub/.wh.keep", ["sub/keep"]),
+        ("var/run/.wh..wh..opq", ["keep", "sub/keep"]),
+        ("var/run/sub/.wh..wh..opq", ["sub/keep"]),
+    ],
+)
+def test_oci_dir_markers_resolve_symlinks_inside_the_rootfs(tmp_path, link, marker, removed):
+    host = _outside(tmp_path)
+    rel = str(host).lstrip("/")
+    target = str(host) if link == "absolute" else "../" * 40 + rel
+    base = [*_image_copy(host), ("var", "/"), ("var/run", target)]
+    res, files = _run_with_layers(tmp_path, [base, [(marker, "")]])
+    assert (host / "keep").is_file() and (host / "sub/keep").is_file()
+    assert res.returncode == 0, res.stderr
+    for name in ("keep", "sub/keep"):
+        assert (f"{rel}/{name}" in files) is (name not in removed)
+
+
+def test_oci_dir_remove_resolves_symlinked_ancestors_inside_the_rootfs(tmp_path):
+    host = _outside(tmp_path)
+    rel = str(host).lstrip("/")
+    base = [*_image_copy(host), ("var", "/"), ("var/run", str(host))]
+    res, files = _run_with_layers(tmp_path, [base], "--remove", "/var/run/sub/ke*")
+    assert (host / "sub/keep").is_file()
+    assert res.returncode == 0, res.stderr
+    assert f"{rel}/sub/keep" not in files
+    assert f"{rel}/keep" in files
+
+
+@pytest.mark.parametrize("name", [".wh.", ".wh..", ".wh..."])
+def test_oci_dir_rejects_a_whiteout_that_names_no_entry(tmp_path, name):
+    res, _ = _run_with_layers(tmp_path, [[(f"etc/{name}", "")]])
+    assert res.returncode == 1
+    assert "invalid whiteout" in res.stderr
+
+
+def test_oci_dir_rejects_a_symlink_loop_below_a_whiteout(tmp_path):
+    res, _ = _run_with_layers(tmp_path, [[("loop", "loop")], [("loop/.wh.x", "")]])
+    assert res.returncode == 1
+    assert "too many symlinks" in res.stderr

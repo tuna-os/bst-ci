@@ -275,6 +275,32 @@ def _remove_entry(path: Path) -> None:
         shutil.rmtree(path)
 
 
+def _dir_in_rootfs(rel: PurePosixPath) -> Path | None:
+    """The directory `rel` names, following symlinks as if the rootfs were `/`."""
+    todo = list(rel.parts)
+    done: list[str] = []
+    links = 0
+    while todo:
+        part = todo.pop(0)
+        if part == "..":
+            del done[-1:]
+            continue
+        path = rootfs.joinpath(*done, part)
+        if path.is_symlink():
+            links += 1
+            if links > 40:
+                raise SystemExit(f"too many symlinks in image path: {str(rel)!r}")
+            target = PurePosixPath(os.readlink(path))
+            if target.is_absolute():
+                done = []
+            todo[:0] = target.parts[1:] if target.is_absolute() else target.parts
+        elif path.is_dir():
+            done.append(part)
+        else:
+            return None
+    return rootfs.joinpath(*done)
+
+
 for layer in manifest.get("layers") or []:
     digest = layer["digest"]
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
@@ -291,14 +317,18 @@ for layer in manifest.get("layers") or []:
             if name == ".wh..wh..opq":
                 opaque_dirs.append(rel.parent)
             elif name.startswith(".wh."):
+                if name[len(".wh."):] in ("", ".", ".."):
+                    raise SystemExit(f"invalid whiteout in OCI layer: {member.name!r}")
                 whiteouts.append(rel.parent / name[len(".wh."):])
     for rel_dir in opaque_dirs:
-        target_dir = rootfs / rel_dir
-        if target_dir.is_dir():
+        target_dir = _dir_in_rootfs(rel_dir)
+        if target_dir is not None:
             for child in list(target_dir.iterdir()):
                 _remove_entry(child)
     for rel_target in whiteouts:
-        _remove_entry(rootfs / rel_target)
+        parent_dir = _dir_in_rootfs(rel_target.parent)
+        if parent_dir is not None:
+            _remove_entry(parent_dir / rel_target.name)
     subprocess.run(
         [
             "tar",
@@ -317,14 +347,15 @@ for layer in manifest.get("layers") or []:
     )
 
 if removes:
-    by_parent: dict[Path, list[str]] = {}
+    by_parent: dict[PurePosixPath, list[str]] = {}
     for pattern in removes:
         if not pattern.startswith("/") or ".." in PurePosixPath(pattern).parts:
             raise SystemExit(f"invalid --remove pattern: {pattern!r}")
         p = PurePosixPath(pattern.lstrip("/"))
-        by_parent.setdefault(rootfs / p.parent, []).append(p.name)
-    for parent_dir, name_patterns in by_parent.items():
-        if not parent_dir.is_dir() or parent_dir.is_symlink():
+        by_parent.setdefault(p.parent, []).append(p.name)
+    for rel_parent, name_patterns in by_parent.items():
+        parent_dir = _dir_in_rootfs(rel_parent)
+        if parent_dir is None:
             continue
         st = os.lstat(parent_dir)
         for child in list(parent_dir.iterdir()):
