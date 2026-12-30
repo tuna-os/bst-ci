@@ -6,13 +6,16 @@ the real `zstd` and skips without it. Registry access is replaced by fakes.
 """
 
 import email.message
+import functools
 import hashlib
+import http.server
 import importlib.util
 import io
 import json
 import shutil
 import subprocess
 import sys
+import threading
 import urllib.error
 from pathlib import Path
 
@@ -327,6 +330,59 @@ def test_pull_one_flags_a_bundle_without_the_ref(tmp_path, monkeypatch, capsys):
     reason = ec.pull_one(tmp_path, BASE, KEY_A, restore_layer=lambda *a: None)
     assert reason == "empty bundle"
     assert "::error::" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(shutil.which("zstd") is None, reason="needs zstd")
+def test_pull_writes_the_missing_file_when_the_token_endpoint_keeps_failing(tmp_path, monkeypatch):
+    """The tag listing gets a token; every later token request fails (bst-ci#283)."""
+    token_requests = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith("/token"):
+                token_requests.append(self.path)
+                if len(token_requests) > 1:
+                    self.send_error(503)
+                    return
+                body = {"token": "t"}
+            else:
+                body = {"tags": [KEY_A, KEY_B]}
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    manifest = {"layers": [{"mediaType": ec.BUNDLE_MEDIA_TYPE, "digest": "sha256:" + "d" * 64, "size": 5}]}
+    monkeypatch.setattr(
+        ec.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=json.dumps(manifest), stderr=""),
+    )
+    monkeypatch.setattr(
+        ec.cas_transport,
+        "restore_layer",
+        functools.partial(ec.cas_transport.restore_layer, pause=lambda s: None),
+    )
+    plan = tmp_path / "plan"
+    plan.write_text(f"{KEY_A}\n{KEY_B}\n")
+    missing = tmp_path / "missing"
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"127.0.0.1:{server.server_address[1]}/tuna-os/brussels/bst-cache-brussels"
+    try:
+        argv = ["pull", str(tmp_path / "cache"), base, "--plan-keys", str(plan), "--missing", str(missing)]
+        code = ec.main(argv)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert not code
+    assert missing.read_text().split() == sorted([KEY_A, KEY_B])
+    assert len(token_requests) > 3
 
 
 class FakeResponse:

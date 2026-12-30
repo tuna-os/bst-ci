@@ -206,12 +206,24 @@ def stream_blob(reference, digest, size, out, offset=0, token_source=None, opene
     token_source = token_source or (lambda: pull_token(registry, name, stored_auth(registry)))
     url = f"{registry_url(registry)}/v2/{name}/blobs/{digest}"
     sha = hashlib.sha256()
-    token = token_source()
+    token = None
     attempt = 0
     while offset < size:
         attempt += 1
         if attempt > FETCH_ATTEMPTS:
             raise SystemExit(f"blob fetch stopped at byte {offset} of {size} after {FETCH_ATTEMPTS} attempts")
+        if token is None:
+            # Inside the loop, so a failed token request is retried too.
+            try:
+                token = token_source()
+            except (OSError, http.client.HTTPException) as error:
+                print(
+                    f"blob fetch: no registry token at byte {offset} (attempt {attempt}): {error}; retrying",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                pause(min(30, 2 * attempt))
+                continue
         request = urllib.request.Request(url)
         # Not forwarded on the redirect to the signed storage URL.
         request.add_unredirected_header("Authorization", f"Bearer {token}")
@@ -232,7 +244,7 @@ def stream_blob(reference, digest, size, out, offset=0, token_source=None, opene
             if error.code == 404:
                 raise SystemExit(f"blob {digest} is not in {registry}/{name} (HTTP 404)") from error
             if error.code == 401:
-                token = token_source()
+                token = None
             print(
                 f"blob fetch: HTTP {error.code} at byte {offset} (attempt {attempt}); retrying",
                 file=sys.stderr,
