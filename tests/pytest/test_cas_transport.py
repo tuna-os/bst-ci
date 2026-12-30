@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import textwrap
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -330,6 +331,56 @@ def test_restore_retries_a_registry_error(stubs, registry, tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert files_under(dest) == KEPT
+
+
+def _token_503():
+    return urllib.error.HTTPError("https://ghcr.io/token", 503, "Service Unavailable", None, None)
+
+
+def test_stream_blob_retries_a_failed_token_request():
+    """One transient token error must not end the download (bst-ci#283)."""
+    data = b"blob"
+    answers = [_token_503(), "t"]
+
+    def token_source():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def opener(request, timeout):
+        response = io.BytesIO(data)
+        response.status = 200
+        return response
+
+    out = io.BytesIO()
+    sha = cas_transport.stream_blob(
+        REF, DIGEST, len(data), out, token_source=token_source, opener=opener, pause=lambda s: None
+    )
+
+    assert out.getvalue() == data
+    assert sha.hexdigest() == hashlib.sha256(data).hexdigest()
+
+
+@pytest.mark.parametrize("refresh", [False, True], ids=["first request", "after a 401"])
+def test_stream_blob_gives_up_when_the_token_request_keeps_failing(refresh):
+    calls = []
+
+    def token_source():
+        calls.append(None)
+        if refresh and len(calls) == 1:
+            return "expired"
+        raise _token_503()
+
+    def opener(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", None, None)
+
+    with pytest.raises(SystemExit, match="attempts"):
+        cas_transport.stream_blob(
+            REF, DIGEST, 4, io.BytesIO(), token_source=token_source, opener=opener, pause=lambda s: None
+        )
+
+    assert len(calls) > 1
 
 
 def test_restore_fails_when_the_stream_is_not_the_manifest_digest(stubs, registry, tmp_path):
