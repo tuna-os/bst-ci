@@ -12,6 +12,8 @@ import subprocess
 import tarfile
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parent.parent.parent / "scripts" / "chunkify.sh"
 IMAGE_ID = "a" * 64
 
@@ -59,6 +61,13 @@ def test_usage_errors(tmp_path):
     assert run(tmp_path).returncode == 2
     assert run(tmp_path, "--bogus", "x").returncode == 2
     assert run(tmp_path, "--oci-dir", tmp_path).returncode == 2
+
+
+@pytest.mark.parametrize(("option", "value"), [("--version-id", "20261230"), ("--remove", "/usr/x")])
+def test_rootfs_edits_require_oci_dir(tmp_path, option, value):
+    result = run(tmp_path, option, value, "localhost/x:latest")
+    assert result.returncode == 2
+    assert "--oci-dir" in result.stderr
 
 
 def _write_blob(oci_dir: Path, payload: bytes) -> str:

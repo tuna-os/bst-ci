@@ -10,7 +10,9 @@
 #   --output-oci DIR    Write chunkah's OCI layout to DIR (for skopeo push)
 #   --compressed        Have chunkah write compressed layers
 #   --version-id VAL    Rewrite VERSION_ID and IMAGE_VERSION in /usr/lib/os-release
-#   --remove PATTERN    Remove matching files/symlinks from the rootfs (repeatable)
+#                       (needs --oci-dir)
+#   --remove PATTERN    Remove matching files/symlinks from the rootfs (repeatable;
+#                       needs --oci-dir)
 #   --label KEY=VALUE   Pass --label KEY=VALUE to chunkah build (repeatable)
 #   --variant NAME      Expected ownership sidecar variant (optional)
 #
@@ -60,7 +62,7 @@ while [ $# -gt 0 ]; do
         --variant) VARIANT=$2; shift 2 ;;
         --remove) REMOVES+=("$2"); shift 2 ;;
         --label) LABELS+=("$2"); shift 2 ;;
-        -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
         -*) echo "chunkify: unknown option $1" >&2; exit 2 ;;
         *) break ;;
     esac
@@ -72,6 +74,10 @@ if [ -z "$OCI_DIR" ] && [ -z "$IMAGE_REF" ]; then
 fi
 if [ -n "$OCI_DIR" ] && [ -z "$OUTPUT_OCI" ] && [ -z "$IMAGE_REF" ]; then
     echo "chunkify: --oci-dir requires --output-oci DIR or <image_ref>" >&2
+    exit 2
+fi
+if [ -z "$OCI_DIR" ] && { [ -n "$VERSION_ID" ] || [ "${#REMOVES[@]}" -gt 0 ]; }; then
+    echo "chunkify: --version-id and --remove require --oci-dir DIR" >&2
     exit 2
 fi
 CALLER_PWD=$(pwd)
