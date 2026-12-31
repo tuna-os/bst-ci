@@ -31,7 +31,8 @@ needs `read:packages` (`packages: read` in a workflow), and `delete:packages`
 (`packages: write`) for `--delete`.
 
 Exit codes: 0 on success, also when a package does not exist. 2 for a
-package name outside the cache scope.
+package name outside the cache scope, or for a `--keep-file` that cannot be read
+(nothing is reported or deleted then).
 """
 
 import argparse
@@ -166,8 +167,13 @@ def main(argv=None, github=None, now=None):
         print(f"::error::not a cache package, refusing: {' '.join(outside)}", file=sys.stderr)
         return 2
     keep_keys = set()
-    if args.keep_file and os.path.exists(args.keep_file):
-        keep_keys = {line.rpartition("=")[2] for line in Path(args.keep_file).read_text().split()}
+    if args.keep_file is not None:
+        try:
+            text = Path(args.keep_file).read_text()
+        except (OSError, UnicodeError) as error:
+            print(f"::error::cannot read keep file {args.keep_file!r}: {error}", file=sys.stderr)
+            return 2
+        keep_keys = {line.rpartition("=")[2] for line in text.split()}
     keep_tags = tuple(t for t in args.keep_tags.split(",") if t)
     github = github or GitHub(os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"))
     now = now or datetime.datetime.now(datetime.UTC)

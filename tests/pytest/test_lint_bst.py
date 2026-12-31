@@ -382,3 +382,41 @@ def test_main_check_new_symlink_alias_is_not_its_target(tmp_path, monkeypatch, c
     monkeypatch.setattr(sys, "argv", argv)
     assert lint_bst.main() == 0
     assert "0 unconfirmed dependencies" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"filename": "y.bst", "junction": "x.bst"},
+        {"filename": ["y.bst"], "junction": "x.bst"},
+    ],
+)
+def test_extract_junction_deps_joins_the_junction_key(entry):
+    assert lint_bst.extract_junction_deps({"depends": [entry]}) == {"x.bst:y.bst"}
+
+
+@pytest.mark.parametrize("junction", [None, 5, ["x.bst"], {"a": "b"}])
+def test_extract_junction_deps_ignores_a_non_string_junction(junction):
+    doc = {"depends": [{"filename": "y.bst", "junction": junction}, "a.bst:b.bst"]}
+    assert lint_bst.extract_junction_deps(doc) == {"a.bst:b.bst"}
+
+
+def test_main_check_new_strict_flags_an_unused_mapping_form_dep(tmp_path, monkeypatch, capsys):
+    new_file = write(
+        tmp_path, "new.bst", "kind: manual\ndepends:\n- filename: y.bst\n  junction: x.bst\n"
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["lint_bst.py", str(tmp_path), "--check-new", str(new_file), "--strict"]
+    )
+    assert lint_bst.main() == 1
+    assert "'x.bst:y.bst' is not referenced anywhere else" in capsys.readouterr().out
+
+
+def test_main_mapping_form_use_confirms_a_short_form_use(tmp_path, monkeypatch, capsys):
+    write(tmp_path, "existing.bst", "kind: manual\ndepends:\n- filename: y.bst\n  junction: x.bst\n")
+    new_file = write(tmp_path, "new.bst", "kind: manual\ndepends:\n- x.bst:y.bst\n")
+    monkeypatch.setattr(
+        sys, "argv", ["lint_bst.py", str(tmp_path), "--check-new", str(new_file), "--strict"]
+    )
+    assert lint_bst.main() == 0
+    assert "0 unconfirmed dependencies" in capsys.readouterr().out
