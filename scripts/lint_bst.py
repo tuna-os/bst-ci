@@ -8,7 +8,8 @@ No BuildStream/network required. Two kinds of checks:
 
 2. Cross-reference: every `depends:`/`build-depends:`/`runtime-depends:`
    entry that names a junction element (contains a `:`, e.g.
-   `freedesktop-sdk.bst:components/foo.bst`) is checked against a corpus
+   `freedesktop-sdk.bst:components/foo.bst`, or a mapping with `junction:`
+   and `filename:` keys) is checked against a corpus
    built from every other .bst file under the given root(s). A junction
    dependency referenced ONLY by files passed via --check-new (nowhere
    else in the corpus) is flagged as unconfirmed — it may not actually
@@ -81,8 +82,14 @@ def extract_junction_deps(doc: dict) -> set[str]:
             if not isinstance(entries, list):
                 continue
             for entry in entries:
+                junction = entry.get("junction") if isinstance(entry, dict) else None
                 for name in dependency_names(entry):
-                    if isinstance(name, str) and ":" in name:
+                    if not isinstance(name, str):
+                        continue
+                    # `junction:` plus `filename:` is the long form of `junction:filename`.
+                    if isinstance(junction, str):
+                        name = f"{junction}:{name}"
+                    if ":" in name:
                         deps.add(name)
     return deps
 

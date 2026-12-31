@@ -922,7 +922,8 @@ Python 3 and PyYAML (`python3 -m pip install pyyaml`):
    plugin.
 2. **Cross-reference**: the script finds each junction-qualified dependency
    in a new or changed file. This is a name with a `:` in it, for example
-   `freedesktop-sdk.bst:components/foo.bst`. The script then compares each
+   `freedesktop-sdk.bst:components/foo.bst`. A mapping with `junction:` and
+   `filename:` keys is the same name. The script then compares each
    of these names with all the `.bst` files that are already in the tree.
 
    The script flags a dependency if no other file refers to it. The
