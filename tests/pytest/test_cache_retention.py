@@ -8,6 +8,8 @@ import sys
 import urllib.error
 from pathlib import Path
 
+import pytest
+
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
 import scripts.cache_retention as cr  # noqa: E402
@@ -223,3 +225,17 @@ def test_github_delete_uses_the_encoded_package_and_version_url():
             "brussels%2Fcache-brussels-core/versions/42",
         ),
     ]
+
+
+@pytest.mark.parametrize("mode", [["--delete"], []])
+@pytest.mark.parametrize("name", ["missing", ".", ""])
+def test_an_unreadable_keep_file_stops_the_run(tmp_path, capsys, mode, name):
+    path = str(tmp_path / name) if name else ""
+    gh = FakeGitHub({"a/bst-cache-a": [version(1, 30, ["k1"])]})
+    gh.versions = lambda owner, package: pytest.fail("GitHub was called")
+
+    rc = cr.main(["tuna-os", "a/bst-cache-a", "--keep-file", path, *mode], github=gh, now=NOW)
+
+    assert rc == 2
+    assert f"::error::cannot read keep file {path!r}" in capsys.readouterr().err
+    assert gh.deleted == []
