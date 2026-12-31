@@ -345,3 +345,40 @@ def test_main_check_new_flags_junction_dep_in_composed_forms(tmp_path, monkeypat
     monkeypatch.setattr(sys, "argv", argv + ["--strict"])
     assert lint_bst.main() == 1
     assert "ERROR: " + str(new_file) in capsys.readouterr().out
+
+
+MYSTERY = "kind: manual\ndepends:\n- freedesktop-sdk.bst:components/mystery.bst\n"
+
+
+def test_main_check_new_absolute_path_with_relative_root(tmp_path, monkeypatch, capsys):
+    (tmp_path / "elements").mkdir()
+    new_file = write(tmp_path / "elements", "new.bst", MYSTERY)
+    monkeypatch.chdir(tmp_path)
+    argv = ["lint_bst.py", "elements", "--strict", "--check-new", str(new_file)]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert lint_bst.main() == 1
+    stdout = capsys.readouterr().out
+    assert "ERROR: elements/new.bst: 'freedesktop-sdk.bst:components/mystery.bst'" in stdout
+
+
+@pytest.mark.parametrize("strict", [[], ["--strict"]])
+@pytest.mark.parametrize("name", ["nope.bst", "outside.bst"])
+def test_main_check_new_unscanned_file_fails(tmp_path, monkeypatch, capsys, name, strict):
+    (tmp_path / "elements").mkdir()
+    write(tmp_path / "elements", "old.bst", "kind: manual\n")
+    write(tmp_path, "outside.bst", MYSTERY)
+    monkeypatch.chdir(tmp_path)
+    argv = ["lint_bst.py", "elements", "--check-new", name, *strict]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert lint_bst.main() == 1
+    assert f"ERROR: {name}: --check-new file" in capsys.readouterr().out
+
+
+def test_main_check_new_symlink_alias_is_not_its_target(tmp_path, monkeypatch, capsys):
+    write(tmp_path, "old.bst", MYSTERY)
+    alias = tmp_path / "alias.bst"
+    alias.symlink_to("old.bst")
+    argv = ["lint_bst.py", str(tmp_path), "--strict", "--check-new", str(alias)]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert lint_bst.main() == 0
+    assert "0 unconfirmed dependencies" in capsys.readouterr().out

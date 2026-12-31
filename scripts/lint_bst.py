@@ -50,6 +50,11 @@ def find_bst_files(root: Path) -> list[Path]:
     return sorted(root.rglob("*.bst"))
 
 
+def file_key(path: Path) -> Path:
+    """One key for each spelling of a path. A symlinked file is not its target."""
+    return path.parent.resolve() / path.name
+
+
 def load_yaml(path: Path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -163,7 +168,18 @@ def main():
             for dep in extract_junction_deps(doc):
                 dep_users.setdefault(dep, set()).add(f)
 
-    check_new = set(args.check_new)
+    # --check-new paths may be spelled differently from the roots.
+    scanned: dict[Path, list[Path]] = {}
+    for f in docs:
+        scanned.setdefault(file_key(f), []).append(f)
+    check_new: set[Path] = set()
+    for f in args.check_new:
+        matches = scanned.get(file_key(f))
+        if matches:
+            check_new.update(matches)
+        else:
+            errors.append(f"{f}: --check-new file is not a .bst file under the given root(s)")
+
     unconfirmed: list[str] = []
     if check_new:
         for f in check_new:

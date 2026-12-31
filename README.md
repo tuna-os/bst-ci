@@ -949,7 +949,8 @@ python3 scripts/lint_bst.py path/to/elements --check-new path/to/elements/foo/ne
 ```
 
 The script exits with 0 unless it finds a structural error (see
-"Structure" above). By default, an unknown kind or an unconfirmed dependency
+"Structure" above), or a `--check-new` path that is not a `.bst` file under
+the given roots. By default, an unknown kind or an unconfirmed dependency
 gives only a warning. These findings tell you to look at something, and they
 are not always failures. When you trust their false-positive rate, add
 `--strict` to make unconfirmed dependencies fatal. Unknown kinds stay
