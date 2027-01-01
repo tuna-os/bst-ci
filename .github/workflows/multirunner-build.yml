@@ -871,7 +871,7 @@ jobs:
           OWN_NAMES: ${{ format('{0} {1}', env.TARGETS, env.EXTRA_CORE_TARGETS) }}
         run: |
           set -euo pipefail
-          base=$(python3 .bst-ci/scripts/element_cache.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX")
+          base=$(python3 .bst-ci/scripts/element_cache.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX")
           mkdir -p "$HOME/.cache/buildstream"
           nohup python3 .bst-ci/scripts/element_cache.py watch "$HOME/.cache/buildstream" "$base" \
             --plan-keys "$RUNNER_TEMP/plan/plan-keys.txt" --own-names "$OWN_NAMES" \
@@ -1125,7 +1125,7 @@ jobs:
           OWN_NAMES: ''
         run: |
           set -euo pipefail
-          base=$(python3 .bst-ci/scripts/element_cache.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX")
+          base=$(python3 .bst-ci/scripts/element_cache.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX")
           mkdir -p "$HOME/.cache/buildstream"
           nohup python3 .bst-ci/scripts/element_cache.py watch "$HOME/.cache/buildstream" "$base" \
             --plan-keys "$RUNNER_TEMP/plan/plan-keys.txt" --own-names "$OWN_NAMES" \
@@ -1418,7 +1418,7 @@ jobs:
           OWN_NAMES: ${{ env.TARGETS }}
         run: |
           set -euo pipefail
-          base=$(python3 .bst-ci/scripts/element_cache.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX")
+          base=$(python3 .bst-ci/scripts/element_cache.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX")
           mkdir -p "$HOME/.cache/buildstream"
           nohup python3 .bst-ci/scripts/element_cache.py watch "$HOME/.cache/buildstream" "$base" \
             --plan-keys "$RUNNER_TEMP/plan/plan-keys.txt" --own-names "$OWN_NAMES" \
@@ -1754,7 +1754,7 @@ jobs:
           OWN_NAMES: ${{ env.TARGETS }}
         run: |
           set -euo pipefail
-          base=$(python3 .bst-ci/scripts/element_cache.py ref "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX")
+          base=$(python3 .bst-ci/scripts/element_cache.py ref -- "$GITHUB_REPOSITORY" "$IMAGE_NAME" "$ARCH_SUFFIX")
           mkdir -p "$HOME/.cache/buildstream"
           nohup python3 .bst-ci/scripts/element_cache.py watch "$HOME/.cache/buildstream" "$base" \
             --plan-keys "$RUNNER_TEMP/plan/plan-keys.txt" --own-names "$OWN_NAMES" \
