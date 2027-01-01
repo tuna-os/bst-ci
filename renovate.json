@@ -2,5 +2,13 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "local>tuna-os/.github"
+  ],
+  "packageRules": [
+    {
+      "description": "Held (tuna-os/bst-ci#294): the bst2 references have no tag, so Renovate follows `latest`, which now ships BuildStream 2.8 while the pin ships 2.7. A new BuildStream minor needs the checks in AGENTS.md (element_cache.py, bst_parallel_query.py) and a caller build, so move all bst2 pins and their tag comment by hand, then revisit this rule.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2"],
+      "enabled": false
+    }
   ]
 }
