@@ -75,18 +75,24 @@ class Summary:
 
 
 def upstream_path(upstream: Path, rel: str) -> Path:
-    """`upstream/rel`; an error when a part of it is a symbolic link.
+    """`upstream/rel`; an error when it leaves the tree or has a symbolic link.
 
+    An absolute `rel`, a `..` part or a result outside `upstream` is an error.
     The upstream tree is another project's commit. A link in it can name any
     file on the runner, such as /proc/self/environ, which holds the job's
     token. Path.is_file() and read_bytes() follow links, so the content of
     that file would go into the caller's repository and its pull request.
     """
+    parts = Path(rel).parts
+    if Path(rel).is_absolute() or ".." in parts:
+        raise FollowError(f"{rel}: path is outside the upstream tree")
     path = upstream
-    for part in Path(rel).parts:
+    for part in parts:
         path = path / part
         if path.is_symlink():
             raise FollowError(f"{rel}: upstream has a symbolic link at {path.relative_to(upstream)}")
+    if not path.resolve().is_relative_to(upstream.resolve()):
+        raise FollowError(f"{rel}: path is outside the upstream tree")
     return path
 
 

@@ -245,6 +245,19 @@ def test_copied_file_that_is_or_is_under_a_link_is_an_error(trees, outside, rel)
     assert not (ours / rel).exists()
 
 
+@pytest.mark.parametrize("rel", ["../x", "a/../../x", "/etc/passwd"])
+def test_upstream_path_outside_the_tree_is_an_error(trees, rel):
+    up, ours = trees
+    with pytest.raises(fj.FollowError):
+        fj.upstream_path(up, rel)
+    with pytest.raises(fj.FollowError):
+        fj.follow(up, ours, [], [], fj.DEFAULT_KEEP, [rel])
+    with pytest.raises(fj.FollowError):
+        fj.follow(up, ours, [], [rel], fj.DEFAULT_KEEP)
+    with pytest.raises(fj.FollowError):
+        fj.follow(up, ours, [rel], [], fj.DEFAULT_KEEP)
+
+
 def test_upstream_junction_that_is_a_link_is_an_error(trees, outside):
     up, ours = trees
     (up / "elements/freedesktop-sdk.bst").unlink()
