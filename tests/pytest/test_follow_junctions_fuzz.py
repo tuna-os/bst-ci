@@ -4,6 +4,7 @@ The text is another project's junction element, so it is untrusted. The parser
 returns a (match, fields) pair with `ref` present or raises FollowError.
 """
 
+import contextlib
 import importlib.util
 import random
 import re
@@ -61,7 +62,5 @@ def test_source_fields_survives_long_and_pathological_input():
         "- kind: git\n" + " x\n" * 20_000,
     ]
     for text in texts:
-        try:
+        with contextlib.suppress(fj.FollowError):
             fj.source_fields(text, "elements/x.bst")
-        except fj.FollowError:
-            pass
